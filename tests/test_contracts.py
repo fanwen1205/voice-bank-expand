@@ -357,6 +357,20 @@ class Contracts(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "分窗对"):
             s10.within_window_pairs([sample(vad_segments=[[0, 36000]])], 1000000)
 
+    def test_libritts_uses_the_local_speaker_file(self):
+        audio = self.root / "train/1/2/1_2_3.wav"
+        audio.parent.mkdir(parents=True)
+        audio.touch()
+
+        def scan():
+            return next(s0.scan_libritts(root=self.root, subsets=["train"]))
+
+        self.assertEqual(scan()["gender"], "unknown")
+        (self.root / "SPEAKERS.txt").write_text("1 | F | train\n", encoding="utf-8")
+        row = scan()
+        self.assertEqual(row["gender"], "female")
+        self.assertEqual(row["label_source"], "dataset:SPEAKERS.txt")
+
     def test_legacy_path_and_managed_path(self):
         config = self.root / "pipeline_config.json"
         cfg = dict(stages={"s11": {"directory": "s11_clone_minimax"}})

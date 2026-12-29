@@ -11,4 +11,4 @@ stages:
     mode: strict
   s10:
     group_by: speaker
-    threshold: 0.5239468329403173  # 仅用于复现该历史批次，新语料请重新定标
+    threshold: 0.5239468329403173  # 仅用于此数据集，新语料请重新定标

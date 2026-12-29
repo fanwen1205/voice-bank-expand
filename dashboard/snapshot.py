@@ -104,11 +104,12 @@ AUDIO_BATCHES={
     'genshin-ja-ovrl30':ROOT/'work/japanese/Genshin',
     COMMON_VOICE_JA_ID:ROOT/'work/japanese/Common-Voice/27.0',
 }
-LANGUAGES=[('en','英语','english',430),('ja','日语','japanese',545),
-           ('ko','韩语','korean',420),('id','印尼语','indonesian',210),
-           ('pt','葡萄牙语','portuguese',155),('es','西班牙语','spanish',300),
-           ('vi','越南语','vietnamese',250),('th','泰语','thai',145)]
-TARGETS_PATH=ROOT/'pipeline/resources/dashboard/voice_targets.json'
+LANGUAGES = [
+    ('en', '英语', 'english'), ('ja', '日语', 'japanese'),
+    ('ko', '韩语', 'korean'), ('id', '印尼语', 'indonesian'),
+    ('pt', '葡萄牙语', 'portuguese'), ('es', '西班牙语', 'spanish'),
+    ('vi', '越南语', 'vietnamese'), ('th', '泰语', 'thai'),
+]
 
 
 def read(path):return json.loads(Path(path).read_text())
@@ -171,9 +172,11 @@ def _outcome_reasons(stage, path, mtime, size):
 
 def voice_quotas():
     """按每个年龄/性别单元格抵扣已有音色，超额不能挪用到其他格。"""
-    config=read(TARGETS_PATH)
-    quotas={}
-    for code,rows in config['languages'].items():
+    path = ROOT / 'work/voice_targets.json'
+    configured = read(path)['languages'] if path.is_file() else {}
+    quotas = {}
+    for code, _, _ in LANGUAGES:
+        rows = configured.get(code, [])
         groups=[]
         for row in rows:
             group=dict(code=row['code'],name=row['name'])
@@ -191,27 +194,30 @@ def voice_quotas():
             groups.append(group)
         quota={key:sum(group[key] for group in groups)
                for key in ('target','existing','covered','remaining')}
-        # 当前正式产物均未给出入库判定；候选与历史已有音色分开计数。
-        quota.update(progress=quota['covered']/quota['target'] if quota['target'] else 1.,groups=groups,
+        quota.update(progress=quota['covered']/quota['target'] if quota['target'] else None,groups=groups,
                      new_admissions=0,new_progress=0.)
         quotas[code]=quota
     return quotas
 
 
-RULES_PATH = ROOT / 'pipeline/resources/dashboard/stage_rules.md'
+RULES_PATH = ROOT / 'docs/01-pipeline-overview.md'
 
 
 def rules():
-    path = RULES_PATH if RULES_PATH.is_file() else ROOT / 'pipeline/README.md'
-    text = path.read_text(encoding='utf-8')
-    matches = list(re.finditer(r'^## 3\.(\d+) .+$', text, re.M))
-    tail = text.index('# 四、当前进度') if '# 四、当前进度' in text else len(text)
+    """Share the operational stage definitions with the pipeline guide."""
+    text = RULES_PATH.read_text(encoding='utf-8-sig')
+    headings = list(re.finditer(r'^### (S[0-9]+|REF)\b.*$', text, re.M))
     out = {}
-    for i, m in enumerate(matches):
-        out[int(m[1])] = text[m.end():matches[i + 1].start() if i + 1 < len(matches) else tail].strip()
-    assembly = '### 参考音频组装与时长筛选'
-    out['reference'] = out[10].split(assembly, 1)[1].strip()
-    out[10] = out[10].split(assembly, 1)[0].strip()
+    for i, heading in enumerate(headings):
+        label = heading.group(1)
+        key = 'reference' if label == 'REF' else int(label[1:])
+        end = headings[i + 1].start() if i + 1 < len(headings) else len(text)
+        body = text[heading.end():end].strip().removesuffix('---').strip()
+        if not body or key in out:
+            raise ValueError(f'筛选规范中的阶段缺失内容或重复出现：{label}')
+        out[key] = body
+    if not {'reference', *range(1, 13)}.issubset(out):
+        raise ValueError('筛选规范需包含 S1–S12 和 REF')
     return out
 
 
@@ -226,11 +232,14 @@ def _legacy_snapshot(live=False):
                    passed=passed,rejected=rejected,review=review,rate=passed/total if total else None,
                    rate_label='通过率',unit='候选片段' if i>1 else '源录音',mode='strict',
                    chips=CHIPS[i-1],rules=r[i],reasons=[dict(name=REASONS.get(k,k),count=v) for k,v in reasons.items()],note='')
-        if i==2:stage['note']='33,236条源录音切分为33,245个候选；本步通过率按候选片段计算。'
-        if i==5:stage['note']='另有21个重切子片段待重新验证，不加入820个父候选的通过率分母。'
-        if i==7:
-            stage.update(mode='waived',rate_label='人工放行率',note='719条原始边界检测均未达150ms；按用户指令全部放行。未执行词级对齐，原检测记录保留。')
-        if i==10:stage['note']='按同一官方说话人ID跨章节比较。38个仅单条的说话人待复核，不视为音质不合格；通过率分母仍为677条。'
+        if i==2:
+            stage['note']='本步通过率按切分后的候选片段计算。'
+        if i==5:
+            stage['note']='重切片段须重新验证，不计入父候选的通过率。'
+        if i==7 and (d.get('boundary_filter_policy')=='accept_all' or d.get('user_overridden')):
+            stage.update(mode='waived',rate_label='人工放行率',note='按本批次的放行策略统计。')
+        if i==10:
+            stage['note']='仅有一条候选的说话人进入复核。'
         stages.append(stage)
     duration=read(base/'s10_reference_duration/summary.json');history=read(base/'s11_clone/summary.json')
     voices=[]
@@ -246,17 +255,18 @@ def _legacy_snapshot(live=False):
                        rejected=duration['rejected'],review=0,rate=duration['pass_rate'],rate_label='保留率',
                        unit='音色组',mode='strict',chips=['实际WAV时长 ≥60s','完整保留最后一句','间隔75ms'],
                        rules=r['reference'],reasons=[dict(name='参考音频不足60秒',count=duration['rejected'])],
-                       note='本步从片段切换为音色组：638条一致片段组成100组。按现有组装WAV实际时长筛选，63组先淘汰，历史文件保留。'))
+                       note='按音色组统计，时长取组装后 WAV 的实际采样数除以采样率。'))
     selected=[v for v in voices if v['retained']]
     stages.append(dict(id='s11',number='S11',title='克隆生成与可懂度评测',model='Qwen3-TTS + Qwen3-ASR',
                        directory='s11_clone',total=len(selected),passed=None,rejected=0,review=0,
                        evaluated=len(selected),rate=1. if selected else None,rate_label='评测完成率',
                        unit='音色组',mode='evaluation',chips=['每音色50句','汇总WER按总编辑数计算','仅评估不自动判定音色通过'],
-                       rules=r[11],reasons=[],note=f'当前{len(selected)}组共{duration["selected_evaluation_clips"]:,}句已评测。历史100组、5,000句的评测完整保留；本步没有音色级WER淘汰门槛。'))
+                       rules=r[11],reasons=[],note=f'当前{len(selected)}组共{duration["selected_evaluation_clips"]:,}句已评测。本步没有音色级WER淘汰门槛。'))
     now=datetime.now(ZoneInfo('Asia/Shanghai')).isoformat(timespec='seconds')
     s11=history['by_language']['en']
+    source=read(base/'s0_manifest/summary.json')
     return dict(generated_at=now,mode='live' if live else 'snapshot',language='英语',dataset='LibriTTS',subset='train-clean-100',
-                source_recordings=read(base/'s0_manifest/summary.json')['total'],source_speakers=247,
+                source_recordings=source['total'],source_speakers=source.get('speaker_count'),
                 retained=duration['passed'],duration_rejected=duration['rejected'],reference_total=duration['total'],
                 duration_rate=duration['pass_rate'],min_reference_seconds=duration['config']['min_reference_duration_s'],
                 retained_source_candidates=duration['retained_source_candidates'],selected_clips=duration['selected_evaluation_clips'],
@@ -264,9 +274,9 @@ def _legacy_snapshot(live=False):
                 selected_words=duration['selected_reference_words'],historical_voices=history['voices'],
                 historical_clips=history['scored_clips'],historical_wer=s11['corpus_error_rate'],
                 voice_verdict='仅筛选参考时长；WER只作评测，尚未自动判定音色入库',
-                rules_source='pipeline/resources/dashboard/stage_rules.md',stages=stages,voices=voices,
-                pending=[dict(name='S10单条音频待复核',count=38,unit='条'),
-                         dict(name='年龄与地域口音标注',count=None,unit='待补充')])
+                rules_source='docs/01-pipeline-overview.md',stages=stages,voices=voices,
+                pending=[dict(name=s['title'],count=s['review'],unit=s['unit'])
+                         for s in stages if s.get('review')])
 
 
 REVIEW_CONDITIONS = {
@@ -657,7 +667,7 @@ def _openslr_es(rule_text):
         if stage['id']=='s2' and use_trial:
             stage['min_speech']=4
             stage['chips']=stage.get('recorded_criteria',['人声 ≥4s',*CHIPS[1][1:]])
-            stage['note']='本次只把有效人声下限从 5 秒调至 4 秒，含端点。原 5 秒版通过 808 条。'
+            stage['note']='有效人声时长至少 4 秒，含端点。'
             for entry in stage['reasons']:
                 if entry['name']==REASONS['short_speech']:
                     entry['name']='有效人声不足4秒'
@@ -974,7 +984,7 @@ def _ja_50000h_full_progress(dataset, report, rule_text):
         rate_label='已导入比例', progress_rate=completed/batches,
         status='completed' if stage0_done else 'running',
         status_label=f'已提交 {completed:,}/{batches:,} 个分片',
-        reasons=[], chips=[], note='记录 L40s1 上已校验并导入的清洗片段。',
+        reasons=[], chips=[], note='记录已校验并导入的清洗片段。',
     )]
     for number, (definition, record) in enumerate(zip(pipeline_rules(rule_text), records), 1):
         if (not isinstance(record, dict) or record.get('stage') != definition['number']
@@ -1024,7 +1034,7 @@ def _ja_50000h_full_progress(dataset, report, rule_text):
     finished_steps = sum(stage['status'] == 'completed' for stage in stages[1:])
     complete = stage0_done and finished_steps == 9
     dataset.update(stages=stages, recorded_route=[stage['id'] for stage in stages[1:]], stop_after='s9',
-                   status='L40s1 全量已完成至 S09' if complete else f'L40s1 全量 · {finished_steps}/9 步已完成',
+                   status='全量已完成至 S09' if complete else f'全量 · {finished_steps}/9 步已完成',
                    status_code='screening_complete' if complete else 'in_progress',
                    full_run_progress=dict(total_batches=batches, finished_steps=finished_steps, complete=complete))
 
@@ -1143,12 +1153,15 @@ CASTBOX_EXTRA_PIN = 'b724f7d4b34b598552339478bfdfee11f4e1948dd22177de45ab93fd658
 def _castbox_live(name, run, folder, manifest, rule_text):
     live = _stage_json(folder/'screening-status.json')
     if not (manifest and manifest.get('state')=='complete' and manifest.get('source_sha256')==CASTBOX_EXTRA_PIN
-            and manifest['total']==2323824 and live and live.get('s00')==manifest
-            and live.get('source_sha256')==CASTBOX_EXTRA_PIN and live.get('total_batches')==696):
+            and type(manifest.get('total')) is int and manifest['total'] > 0
+            and type(manifest.get('total_batches')) is int and manifest['total_batches'] > 0
+            and live and live.get('s00')==manifest and live.get('source_sha256')==CASTBOX_EXTRA_PIN
+            and live.get('total_batches')==manifest['total_batches']):
         return None
     results = live['stages'][:8]
     count = manifest['total_batches']
-    if (len(results)!=8 or any(r['stage']!=f'S{i:02}' or not 0<=r['batches']<=count or
+    if (len(results)!=8 or results[0]['total'] > manifest['total']
+            or any(r['stage']!=f'S{i:02}' or not 0<=r['batches']<=count or
             not 0<=r['passed']<=r['total'] for i,r in enumerate(results,1))):
         return None
     done = results[-1]['batches']
@@ -1156,9 +1169,9 @@ def _castbox_live(name, run, folder, manifest, rule_text):
         source=manifest['source_files'], source_segments=manifest['total'], default_tab='progress',
         stop_after='s9', recorded_route=[f's{i}' for i in range(1,10)], private_review=True,
         listening_available=False, stage_listening_available=False)
-    dataset.update(status_code='screening_in_progress', subset='增量 · 87 个分片',
+    dataset.update(status_code='screening_in_progress', subset='增量',
         castbox_progress=dict(checked_at=live['checked_at'], batches=count, late_batches=done,
-                              hours=2387.09, processed=results[0]['total']))
+                              input_segments=manifest['total'], processed=results[0]['total']))
     if done==count:
         dataset['status']='S09 去重及核验中'
     dataset['stages'].append(_castbox_manifest(run,manifest['total']))
@@ -1198,27 +1211,34 @@ def _castbox_whole(rule_text, run, folder):
     s10=folder/'s10_consistency'
     data=_stage_json(s10/'verification.json')
     parent=folder.parent/'voice-selection/s10_consistency/verification.json'
-    if not (data and parent.is_file() and data.get('mode')=='verified_subset' and data.get('checks')=='ok'
-            and data['parent_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
-            and data['verified_groups']==data['feasible']==2 and data['passed']==11
-            and data['prior_voices']==89 and data['prior_comparisons']==178
-            and data['sha256']==hashlib.sha256((s10/'passed.jsonl').read_bytes()).hexdigest()
-            and data['files']['prior-comparisons.json']==hashlib.sha256((s10/'prior-comparisons.json').read_bytes()).hexdigest()):
+    ledger=s10/'passed.jsonl'
+    comparison_file=s10/'prior-comparisons.json'
+    if not (data and parent.is_file() and ledger.is_file() and comparison_file.is_file()
+            and data.get('mode')=='verified_subset' and data.get('checks')=='ok'
+            and data.get('parent_sha256')==hashlib.sha256(parent.read_bytes()).hexdigest()
+            and data.get('sha256')==hashlib.sha256(ledger.read_bytes()).hexdigest()
+            and data.get('files',{}).get('prior-comparisons.json')==hashlib.sha256(comparison_file.read_bytes()).hexdigest()):
         return None
-    matches=_stage_json(s10/'prior-comparisons.json')
-    if not matches or len(matches)!=2 or any(r['hits'] or r['count']!=89 for r in matches.values()):
+    groups,clips,prior=(data.get(k) for k in ('verified_groups','passed','prior_voices'))
+    if not all(type(value) is int and value>0 for value in (groups,clips,prior)):
+        return None
+    matches=_stage_json(comparison_file)
+    if (groups!=data.get('feasible') or clips<groups*2 or clips!=sum(1 for _ in read_jsonl(ledger))
+            or data.get('prior_comparisons')!=groups*prior or not isinstance(matches,dict) or len(matches)!=groups
+            or any(not isinstance(r,dict) or r.get('hits') not in ([], 0)
+                   or r.get('count')!=prior for r in matches.values())):
         return None
     dataset=_pending_dataset(CASTBOX_WHOLE,CASTBOX_NAME,'已核对首批声纹',private_review=True,
         listening_available=False,stage_listening_available=False,default_tab='progress',whole_sentence=True,
         recorded_route=['s10'],stop_after='s10')
     rule=next(d for d in pipeline_rules(rule_text) if d['id']=='s10')
-    dataset.update(status_code='screening_complete',subset='首批补评 · 2 组',
+    dataset.update(status_code='screening_complete',subset=f'整句补评 · {groups:,} 组',
         s10_summary={k:data[k] for k in ('verified_groups','passed','feasible','ge58','ge60','checked_at')})
     dataset['stages'].append(dict(rule, directory=str(run/'s10_consistency'), formal_commit=True, unit='片段',
-        status='completed',status_label='已核验',mode='strict',progress_rate=1.,total=11,passed=11,rejected=0,
-        review=0,rate=1.,rate_label='核验通过率',reasons=[],chips=['首批已通过 S10','2 组共 11 段','178 次声纹比较'],
-        rules='复用首批声纹核验结果，逐组与已交付的 89 个 Castbox 音色比较。',
-        note='两组均未达到声纹相近的复核阈值。没有重复统计首批源录音。'))
+        status='completed',status_label='已核验',mode='strict',progress_rate=1.,total=clips,passed=clips,rejected=0,
+        review=0,rate=1.,rate_label='核验通过率',reasons=[],chips=['已通过 S10',f'{groups:,} 组共 {clips:,} 段',f'{groups*prior:,} 次声纹比较'],
+        rules=f'复用已核验的分组，逐组与先前的 {prior:,} 个音色比较。',
+        note='未发现超过复核阈值的相似组，源录音不重复计数。'))
     return dataset
 
 
@@ -1255,7 +1275,7 @@ def _castbox_ja(rule_text, batch=CASTBOX_JA_ID):
                                private_review=True, listening_available=False, stage_listening_available=False,
                                selection_summary=selection, recorded_route=[f's{i}' for i in range(1,10)])
     dataset['status_code']='screening_complete'
-    dataset['subset']='增量 · 87 个分片' if batch==CASTBOX_EXTRA else '首批 · 226 个分片'
+    dataset['subset']='增量' if batch==CASTBOX_EXTRA else '首批'
     stages=dataset['stages']
     stages.append(_castbox_manifest(run,audit['input_rows']))
     definitions={r['id']:r for r in pipeline_rules(rule_text)}
@@ -1363,9 +1383,11 @@ def _attach_ja_s10(dataset, rule_text):
         JVS_JA_ID:'按 JVS 官方说话人编号核验，不跨编号合并。',
     }[CASTBOX_JA_ID if key in CASTBOX_RUNS else key]
     if key == CASTBOX_EXTRA:
-        if result.get('prior_voices') != 82 or result.get('prior_comparisons') != 82*(result['verified_groups']+result['review_groups']):
+        prior = result.get('prior_voices')
+        if (type(prior) is not int or prior <= 0
+                or result.get('prior_comparisons') != prior*(result['verified_groups']+result['review_groups'])):
             return
-        scope += '再与首批已交付的 82 个音色逐组比较，组中心余弦相似度达到同一阈值的组单列复核。'
+        scope += f'再与先前的 {prior:,} 个音色逐组比较，组中心余弦相似度达到同一阈值的组单列复核。'
     counts=result['clip_counts']
     reasons={'internal_low':'片段内声纹不一致','duplicate_text':'合组后文本重复'}
     review={'no_second_clip':'缺少第二段不同文本','label_conflict':'同标签内声纹冲突',
@@ -1419,7 +1441,7 @@ def _attach_ja_ref_and_eval(dataset, base, rule_text):
         stage=dataset['stages'][-1]
         stage['recorded_criteria'].append('优先接近 65 秒，可超过 65 秒')
         stage.update(rules='至少 58 秒，按完整句组合，优先接近 65 秒。保留超过 65 秒的完整句。',
-            note='已按响度对齐，保留完整句。两份参考音频分别为 66.612 秒和 65.219 秒。')
+            note='按组内平均响度对齐，保留完整句。')
     elif dataset['id']==JVS_JA_ID:
         stage=dataset['stages'][-1]
         stage['recorded_criteria'].append('优先接近 65 秒，可超过 65 秒')
@@ -1479,7 +1501,7 @@ def _ja_50000h(rule_text, live=False):
     except (FileNotFoundError, PermissionError, json.JSONDecodeError, KeyError):
         return None
     dataset = _pending_dataset(
-        'ja-50000h', 'ja_50000h', '清洗清单已核验 · L40s1 全量待提交', source=metadata.get('source_files_indexed'),
+        'ja-50000h', 'ja_50000h', '清洗清单已核验 · 全量待提交', source=metadata.get('source_files_indexed'),
         source_segments=total, source_hours=metadata.get('valid_cleaned_hours'),
         source_speaker_labels=metadata.get('speaker_labels_in_delivery'),
         metadata_prescreen=prescreen, default_tab='progress', listening_available=False,
@@ -1538,7 +1560,7 @@ def _ja_50000h(rule_text, live=False):
                                       passed_seconds=handoff['candidate_duration_seconds'])
     if dataset.get('full_run_progress'):
         return dataset
-    dataset.update(status='L40s4 试跑完成 · L40s1 全量待提交', status_code='pilot_complete',
+    dataset.update(status='试跑完成 · 全量待提交', status_code='pilot_complete',
                    recorded_route=['s1', 's2', 's3', 's4'])
     run_directory = str(pilot_path.parent.relative_to(base.resolve()))
     for index, definition in enumerate(pipeline_rules(rule_text)[:4], 1):
@@ -2203,7 +2225,7 @@ def _thai(rule_text):
                    recorded_route=[f's{n}' for n in range(1,7)],
                    updated_at=data.get('updated_at'),final_voices=data.get('final_voices'),
                    summary_source=str(path.relative_to(ROOT)),
-                   note='服务已停止；S6尚未执行实际ASR，1,420个候选待双ASR复核。')
+                   note='按本地队列的阶段记录统计双识别复核进度。')
     for i in range(1,7):
         counts={r['outcome']:r['count'] for r in data['stage_counts'] if r['stage']==i}
         if not counts:continue
@@ -2216,7 +2238,7 @@ def _thai(rule_text):
                  chips=CHIPS[i-1],rules=rule_text[i],
                  reasons=[dict(name=REASONS.get(r['reason'],r['reason']),count=r['count'])
                           for r in data.get('reason_counts',[]) if r['stage']==i],
-                 note='尚未执行实际ASR；全部待双ASR复核。' if i==6 else ('通过率按切分后候选计算。' if i==2 else '')))
+                 note='尚未执行实际 ASR，等待双识别复核。' if i==6 and not data.get('s6_actual_asr_executed') else ('通过率按切分后候选计算。' if i==2 else '')))
         if i==6:dataset['stages'][-1]['actual_executed']=data.get('s6_actual_asr_executed')
     return dataset
 
@@ -2857,10 +2879,10 @@ def snapshot(live=False, *, review=False):
         from dashboard.portable import snapshot as run_snapshot
         return run_snapshot(ROOT / "work", LANGUAGES)
     legacy=_legacy_snapshot(live);rule_text=rules();quotas=voice_quotas()
-    audit_path=ROOT/'pipeline/reports/dataset_integrity_20261030/report.json'
+    audit_path=ROOT/'work/dataset_integrity/report.json'
     audit=read(audit_path).get('datasets',{}) if audit_path.exists() else {}
     libri=audit.get('LibriTTS',{}).get('subsets',{})
-    datasets={code:[] for code,_,_,_ in LANGUAGES}
+    datasets={code:[] for code,_,_ in LANGUAGES}
     datasets['en']=[_dataset(batch_id,'LibriTTS',base,rule_text,live,
                             subset=subset,speakers=libri.get(subset,{}).get('speaker_ids'))
                     for batch_id,base,subset in (
@@ -2903,13 +2925,13 @@ def snapshot(live=False, *, review=False):
             datasets['ja'].append(batch)
     datasets['ko'].insert(0,_pending_dataset('yodas3-ko','YODAS3','待接入'))
     datasets['id'].append(_pending_dataset('yodas3-id','YODAS3','待接入'))
-    datasets['vi'].append(_pending_dataset('yodas3-vi','YODAS3','已下载，待筛选',
+    datasets['vi'].append(_pending_dataset('yodas3-vi','YODAS3','已下载，待筛选' if vi.get('recorded_download_state')=='complete' else '待接入',
                             source=vi.get('metadata_recordings') if vi.get('recorded_download_state')=='complete' else None))
     datasets['th'].append(_thai(rule_text))
     languages=[]
     s12_definition=next(rule for rule in pipeline_rules(rule_text) if rule['id']=='s12')
     asr_policies=_stage_json(ROOT/'pipeline/resources/final-asr-thresholds.json') or {}
-    for code,name,folder,target in LANGUAGES:
+    for code,name,folder in LANGUAGES:
         rows=datasets[code]
         delivered_ids=set()
         for index,dataset in enumerate(rows):
@@ -2988,7 +3010,7 @@ def snapshot(live=False, *, review=False):
     legacy['voices']=datasets['en'][0]['voices']
     quota_summary={key:sum(language['quota'][key] for language in languages)
                    for key in ('target','existing','covered','remaining')}
-    quota_summary.update(progress=quota_summary['covered']/quota_summary['target'] if quota_summary['target'] else 1.,
+    quota_summary.update(progress=quota_summary['covered']/quota_summary['target'] if quota_summary['target'] else None,
                          delivered=sum(language['quota']['delivered'] for language in languages),
                          new_admissions=0,new_progress=0.,
                          final_passed=sum(language['final_passed'] for language in languages),

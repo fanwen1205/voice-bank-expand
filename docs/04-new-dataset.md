@@ -1,4 +1,4 @@
-﻿# 新数据集接入指南
+# 新数据集接入指南
 
 这里以英文数据集 `MySpeech` 为例，示范从本地录音到最终交付的全流程。建议先用几十条能覆盖常见异常的录音跑一轮，其中至少包含一位有足够多不同句子、合计有效时长超过一分钟的说话人。请在仓库根目录使用 Bash 执行命令。Windows 可用同一套 Python 模块入口和虚拟环境中的 `Scripts/python.exe`。
 
@@ -18,7 +18,7 @@
 | `source_audio_id` | 若多个物理切片来自同一原录音，填相同且能唯一标识该录音的 ID。省略时使用本行 `audio_id`。S2 另存 `s2_input_audio_id` 标识物理输入。 |
 | `session_id`、`session_source` | 仅在有可靠场次时填写，如 `book-07` 和 `dataset_book`。使用 `session` 分组必须提供这两列。 |
 | `parquet_row` | 可选。从 0 开始的全文件行号，`audio_path` 指向文件，音频字节须在 `audio.bytes`。S0、runner 和解码环境都需要 PyArrow。 |
-| `extra` | 自定义元数据对象。CSV 中用 JSON 编码。原录音时间坐标或历史 ID 可以存放在这里做追溯。 |
+| `extra` | 自定义元数据对象。CSV 中用 JSON 编码。原录音时间坐标或源 ID 可以存放在这里做追溯。 |
 
 只有时间区间的原始标注需要先生成物理切片。通用导入会拒绝直接拿 `start_s` / `end_s`、旧 `voice_id`、`analysis_pcm_path` 或 `sN_*` 阶段结果当 S0 输入。同一音频路径不能作为两条独立记录重复导入，Parquet 按路径和行号区分。路径检查无法识别所有跨文件的重复内容。
 
@@ -32,7 +32,7 @@ cp pipeline/examples/new_dataset.yaml "$CFG"
   --language en --dataset-name MySpeech --out "$B/s0_manifest"
 ```
 
-`cp` 只在首次建立配置时执行。若使用内置的 LibriTTS、VCTK、Genshin 或 CML 扫描器，改用 `--datasets` 等原参数。空清单、跳读文件、重复 ID、同一物理位置重复出现或混合语种都需要先处理。自写扫描器请输出绝对路径，并保持源文件位置和内容稳定。
+`cp` 只在首次建立配置时执行。若使用内置的 LibriTTS、VCTK、Genshin 或 CML 扫描器，使用 `--datasets` 选择对应语料。LibriTTS 扫描器从数据集根目录读取 `SPEAKERS.txt`。缺少该文件时性别标为未知。使用 LibriTTS 专用声纹试跑工具时，请提供数据集自带的 `data/english/LibriTTS/SPEAKERS.txt` 或用 `--speakers` 指定其路径。空清单、跳读文件、重复 ID、同一物理位置重复出现或混合语种都需要先处理。自写扫描器请输出绝对路径，并保持源文件位置和内容稳定。
 
 正式目录采用 `work/<英文语种全名>/<数据集名>/<批次名>/`。新数据集名请使用单层文件夹名。下列语种代码分别对应目录名。
 
@@ -67,7 +67,7 @@ S10 开始提取声纹前会估算片段间候选对和片段内分窗对，两�
 
 ### 在正式筛选前校准声纹阈值
 
-默认 0.70 是试跑起点。已有的 5 份[数据集配置](../pipeline/configs/datasets)保留各自的历史选择。新录音环境、语种、切分长度或模型都可能改变异人分数分布。先抽听高分异人对与低分同人对，再评估时长、误并和漏选之间的取舍。
+默认 0.70 是试跑起点。[数据集配置](../pipeline/configs/datasets)中的阈值只适用于对应语料。新录音环境、语种、切分长度或模型都可能改变异人分数分布。先抽听高分异人对与低分同人对，再评估时长、误并和漏选之间的取舍。
 
 **从已核实的身份生成报告。** 小批先运行到 `s10`，复制 `$B/s10_consistency/speaker_labels_template.csv` 到新文件。按候选 `audio_id` 填写独立确认的全局 `speaker_id` 和 `verification_source`，例如经核实的数据集官方编号或人工交叉复核记录。删去未核实的行。不能把待验证的声纹聚类结果当作真值。
 

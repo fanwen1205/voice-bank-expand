@@ -1,4 +1,4 @@
-﻿# Voice Bank Expand
+# Voice Bank Expand
 
 从语音数据集中筛出可用于音色评测的完整片段，按说话人组装参考 WAV，经过可懂度评测和听感标注后交付音色清单、转写与音频。
 
@@ -50,7 +50,6 @@ pipeline/.venv/bin/python -X utf8 -m unittest discover -s tests -v
 | --- | --- |
 | [新数据集接入](docs/04-new-dataset.md) | 清单字段、配置选择、续跑、验收和常见错误 |
 | [筛选规范](docs/01-pipeline-overview.md) | S0 到 S12、REF 的判断标准与各语种阈值 |
-| [历史数据集调整](docs/02-dataset-adjustments.md) | 既有批次采用不同阈值的原因与适用范围 |
+| [数据集配置](pipeline/configs/datasets) | 按语料选择和覆盖筛选参数 |
 | [环境与运维](docs/03-architecture-and-ops.md) | Python 环境、权重文件、看板与静态导出 |
 | [流水线入口](pipeline/README.md) | 代码和配置索引 |
-| [2026 年度工作汇报](docs/reports/2026-annual-report.md) | 历史工作记录 |

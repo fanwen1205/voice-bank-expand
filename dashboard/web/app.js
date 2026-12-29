@@ -59,7 +59,8 @@ function quotaCell(cell){
   return `<div class="quota-cell ${cell.met?'quota-met':''}" aria-label="已有${num(cell.existing)}，目标${num(cell.target)}，${cell.met?(cell.target?'已足':'无需补充'):'还需'+num(cell.remaining)}"><strong>${num(cell.existing)}<span>/</span>${num(cell.target)}</strong>${cell.met?`<small>${cell.target?'已足':'无需补充'}</small>`:''}</div>`;
 }
 function quotaTable(quota){
-  return `<table class="quota-table"><thead><tr><th>年龄</th><th>男 · 已有 / 目标</th><th>男 · 待补</th><th>女 · 已有 / 目标</th><th>女 · 待补</th></tr></thead><tbody>${quota.groups.map(group=>`<tr data-age="${esc(group.code)}"><td><span class="age-code">${esc(group.code)}</span><strong class="age-name">${esc(group.name)}</strong></td><td>${quotaCell(group.male)}</td><td class="quota-remaining">${num(group.male.remaining)}</td><td>${quotaCell(group.female)}</td><td class="quota-remaining">${num(group.female.remaining)}</td></tr>`).join('')}</tbody><tfoot><tr><td>合计</td><td colspan="4">原目标 <strong>${num(quota.target)}</strong><span>·</span>历史已有 <strong>${num(quota.existing)}</strong><span>·</span>还需补充 <strong>${num(quota.remaining)}</strong></td></tr></tfoot></table>`;
+  if (!quota.groups.length) return '<p class="muted">未配置本地配额。</p>';
+  return `<table class="quota-table"><thead><tr><th>年龄</th><th>男 · 已有 / 目标</th><th>男 · 待补</th><th>女 · 已有 / 目标</th><th>女 · 待补</th></tr></thead><tbody>${quota.groups.map(group=>`<tr data-age="${esc(group.code)}"><td><span class="age-code">${esc(group.code)}</span><strong class="age-name">${esc(group.name)}</strong></td><td>${quotaCell(group.male)}</td><td class="quota-remaining">${num(group.male.remaining)}</td><td>${quotaCell(group.female)}</td><td class="quota-remaining">${num(group.female.remaining)}</td></tr>`).join('')}</tbody><tfoot><tr><td>合计</td><td colspan="4">原目标 <strong>${num(quota.target)}</strong><span>·</span>已有 <strong>${num(quota.existing)}</strong><span>·</span>还需补充 <strong>${num(quota.remaining)}</strong></td></tr></tfoot></table>`;
 }
 function expansionProgress(quota){
   const count=quota.final_passed, delivered=quota.delivered;
@@ -68,14 +69,35 @@ function expansionProgress(quota){
   return `<div class="quota-progress-heading"><strong>最终评测通过 ${num(count)} 个</strong><span>已交付 ${num(delivered)} 个</span></div><div class="quota-progress-track"><span data-width="${progress*100}"></span></div><div class="quota-progress-footer"><span>${note}</span><strong>${count?pct(progress,1):'—'}</strong></div>`;
 }
 function applyWidths(root=document){root.querySelectorAll('[data-width]').forEach(el=>{el.style.width=`${Math.max(0,Math.min(100,Number(el.dataset.width)||0))}%`;});}
+function summaryMetrics(quota,hasTargets,activeBatches){
+  if(!hasTargets)return [
+    ['已运行批次',num(activeBatches),'批','包含筛选阶段记录'],
+    ['REF 通过',num(quota.unallocated_candidates),'组','按参考音频时长验收'],
+    ['已交付',num(quota.delivered),'个','按交付清单统计']
+  ];
+  return [
+    ['配置目标',num(quota.target),'个',`还需补充 ${num(quota.remaining)} 个`],
+    ['已有音色',num(quota.existing),'个','按本地配额表统计'],
+    ['配额覆盖',pct(quota.progress,2),'',`${num(quota.covered)} / ${num(quota.target)}`]
+  ];
+}
 function renderOverview(){
   const languages=state.data.languages,quota=state.data.quota_summary;
   $('#overview-scope').textContent=`${languages.length} 个语种`;
   $('#overview-language-count').textContent=languages.length;
-  $('#overview-hero').innerHTML=`<div class="hero-primary"><div class="hero-caption"><span class="status-dot"></span>最终评测通过</div><div class="hero-value">${num(quota.final_passed)}<small>个</small></div><div class="hero-foot">按各语种 S11 整音色评测结果汇总</div></div><div class="hero-metrics"><div class="hero-metric"><div class="hero-metric-label">原定总目标</div><div class="hero-metric-value">${num(quota.target)}<small>个</small></div><div class="hero-metric-foot">按历史配额需补 ${num(quota.remaining)} 个</div></div><div class="hero-metric"><div class="hero-metric-label">历史已有音色</div><div class="hero-metric-value">${num(quota.existing)}<small>个</small></div><div class="hero-metric-foot">按你提供的清单</div></div><div class="hero-metric"><div class="hero-metric-label">历史配额覆盖</div><div class="hero-metric-value">${pct(quota.progress,2)}</div><div class="hero-metric-foot">${num(quota.covered)} / ${num(quota.target)}</div></div></div>`;
+  const configured=languages.filter(language=>language.quota.groups.length);
+  const active=languages.flatMap(language=>language.datasets).filter(d=>d.stages.length).length;
+  const metrics=summaryMetrics(quota,configured.length,active).map(([label,value,unit,note])=>
+    `<div class="hero-metric"><div class="hero-metric-label">${label}</div><div class="hero-metric-value">${value}<small>${unit}</small></div><div class="hero-metric-foot">${note}</div></div>`
+  ).join('');
+  $('#overview-hero').innerHTML=`<div class="hero-primary"><div class="hero-caption"><span class="status-dot"></span>最终评测通过</div><div class="hero-value">${num(quota.final_passed)}<small>个</small></div><div class="hero-foot">按各语种 S11 整音色评测结果汇总</div></div><div class="hero-metrics">${metrics}</div>`;
   $('#overview-expansion-progress').innerHTML=expansionProgress(quota);
-  $('#overview-languages').innerHTML=languages.map(language=>`<tr data-language-row="${esc(language.code)}"><td><a class="language-cell" href="#languages/${esc(language.code)}">${languageSymbol(language)}<span><span class="language-name">${esc(language.name)}</span><span class="language-english">${englishNames[language.code]||''}</span></span></a></td><td><span class="cell-number">${num(language.quota.target)}</span></td><td><span class="cell-number">${num(language.quota.existing)}</span></td><td><span class="cell-number green">${num(language.quota.remaining)}</span></td><td><div class="quota-coverage"><span>${pct(language.quota.progress,1)}</span><div><i data-width="${language.quota.progress*100}"></i></div></div></td><td><span class="cell-number ${language.final_passed?'':'faded'}">${num(language.final_passed)}<small>个</small></span></td><td><a class="row-arrow" href="#languages/${esc(language.code)}" aria-label="查看${esc(language.name)}">${icon('arrow-right')}</a></td></tr>`).join('');
-  $('#overview-quota-breakdown').innerHTML=languages.map(language=>`<div class="quota-breakdown-group"><div class="quota-breakdown-heading"><h3>${esc(language.name)}</h3><span>还需 ${num(language.quota.remaining)} 个</span></div><div class="table-scroll">${quotaTable(language.quota)}</div></div>`).join('');
+  $('#overview-languages').innerHTML=languages.map(language=>`<tr data-language-row="${esc(language.code)}"><td><a class="language-cell" href="#languages/${esc(language.code)}">${languageSymbol(language)}<span><span class="language-name">${esc(language.name)}</span><span class="language-english">${englishNames[language.code]||''}</span></span></a></td><td><span class="cell-number">${num(language.quota.groups.length?language.quota.target:null)}</span></td><td><span class="cell-number">${num(language.quota.groups.length?language.quota.existing:null)}</span></td><td><span class="cell-number green">${num(language.quota.groups.length?language.quota.remaining:null)}</span></td><td><div class="quota-coverage"><span>${pct(language.quota.progress,1)}</span><div><i data-width="${language.quota.progress*100}"></i></div></div></td><td><span class="cell-number ${language.final_passed?'':'faded'}">${num(language.final_passed)}<small>个</small></span></td><td><a class="row-arrow" href="#languages/${esc(language.code)}" aria-label="查看${esc(language.name)}">${icon('arrow-right')}</a></td></tr>`).join('');
+  $$('.language-table tr').forEach(row=>{
+    for(let i=1;i<=4;i++)row.children[i].hidden=!configured.length;
+  });
+  $('#overview-quota-details').hidden=!configured.length;
+  $('#overview-quota-breakdown').innerHTML=configured.map(language=>`<div class="quota-breakdown-group"><div class="quota-breakdown-heading"><h3>${esc(language.name)}</h3><span>还需 ${num(language.quota.remaining)} 个</span></div><div class="table-scroll">${quotaTable(language.quota)}</div></div>`).join('');
   const batches=languages.flatMap(language=>language.datasets
     .filter(dataset=>dataset.selected_clips>0||dataset.status_code==='screening_complete'||dataset.yodas_ja_summary||dataset.s10_summary)
     .map(dataset=>({...dataset,language})));
@@ -112,12 +134,12 @@ const ruleDescriptions={
   s5:['候选中恰好一个人说话，且重叠语音时长为零。多人或重叠语音进入筛除或重切复核。','重切后的单人片段需要重新验证，不能直接继承原候选的通过状态。'],
   s6:['有可靠原文时独立转写，逐条 WER / CER ≤5%，转写须非空。英语、西语、葡语和印尼语按词比较，日语、韩语、越语和泰语按字符比较。','缺少可靠原文时，Whisper 和 Qwen3-ASR 各自转写。两份转写都须非空，编辑距离除以较长转写的长度须 ≤5%。各批次的执行情况见筛选进度。'],
   s7:['结合 VAD 和词级对齐，分别检查句首和句尾的真实非语音余量。','人工放行仅作用于获得授权的具体批次。'],
-  s8:['以 S06 转写和扣除停顿的有效人声时长计算语速。西班牙语 YODAS3 同时检查每分钟词数和每秒估计音节数。各批 S08 详情列出实际门槛，含上下限。'],
+  s8:['以 S06 转写和扣除停顿的有效人声时长计算语速。西班牙语同时检查每分钟词数和每秒估计音节数。各批 S08 详情列出实际门槛，含上下限。'],
   s9:['在同语种、同说话人内比较文本，去除完全重复。两条文本均至少 10 词／字符时，再去除相似度 ≥0.90 的近似重复。','不足 10 词／字符的文本只做完全去重，保留质量更好的代表片段。'],
-  s10:['同一音色组至少包含两条候选；每个声纹窗口至少 3 秒，窗口内及跨片段的每一对余弦相似度均须达到校准阈值。','当前 LibriTTS 已采用阈值 T≈0.404345。证据不足的单条候选进入复核。'],
-  reference:['同一已核验音色组使用完整片段，片段之间间隔 75 毫秒。','各批次按实际采样数验收。日语 Castbox 补评最低 58 秒，优先接近 65 秒，允许超过 65 秒。输出 24 kHz 单声道 16 位 PCM WAV。','已组装的超长参考音频继续保留。'],
+  s10:['同一音色组至少包含两条候选；每个声纹窗口至少 3 秒，窗口内及跨片段的每一对余弦相似度均须达到校准阈值。','阈值读取自当前配置或校准报告。证据不足的单条候选进入复核。'],
+  reference:['同一已核验音色组使用完整片段，片段之间间隔 75 毫秒。','各批次按实际采样数验收。默认时长为 58–65 秒，按批次配置调整。输出 24 kHz 单声道 16 位 PCM WAV。'],
   s11:['每音色生成 50 句测试音频，独立 ASR 评分。整音色汇总错误率等于全部测试句的总编辑数除以总参考词数或字符数。各批次显示本语种的最终门槛。','单句错误率用于分组试听。'],
-  s12:['按音色 ID 读取完成克隆评测的最终参考 WAV。日语达标音色使用千问标注听感性别、年龄和声学特征。','性别优先采用可靠资料或人工确认结果。各批 S12 详情列出标注字段，最终清单按该批交付规范展示。']
+  s12:['按音色 ID 读取完成克隆评测的最终参考 WAV。使用配置的模型标注听感性别、年龄和声学特征。','性别优先采用可靠资料或人工确认结果。各批 S12 详情列出标注字段，最终清单按该批交付规范展示。']
 };
 function renderRules(){
   if(state.data.pipeline_rules.some(rule=>rule.id==='s12')){
@@ -146,7 +168,7 @@ function renderRules(){
 function renderLanguages(){
   const languages=state.data.languages;
   $('#language-target-total').textContent=`最终评测通过 ${num(state.data.quota_summary.final_passed)} 个`;
-  $('#language-cards').innerHTML=languages.map(language=>`<a class="language-card lang-${esc(language.code)}" href="#languages/${esc(language.code)}"><div class="language-card-top">${languageSymbol(language)}${statusBadge(language)}</div><div class="language-card-title">${esc(language.name)}<small>${englishNames[language.code]||''}</small></div><div class="language-card-source">${esc(sourceNames(language))}</div><div class="language-card-metrics"><div><div class="language-card-number">${num(language.final_passed)}<small>个</small></div><span>最终评测通过</span></div><div class="language-card-target"><strong>${pct(language.quota.progress,1)}</strong><span>历史配额覆盖</span></div></div><div class="card-quota-track"><span data-width="${language.quota.progress*100}"></span></div></a>`).join('');
+  $('#language-cards').innerHTML=languages.map(language=>`<a class="language-card lang-${esc(language.code)}" href="#languages/${esc(language.code)}"><div class="language-card-top">${languageSymbol(language)}${statusBadge(language)}</div><div class="language-card-title">${esc(language.name)}<small>${englishNames[language.code]||''}</small></div><div class="language-card-source">${esc(sourceNames(language))}</div><div class="language-card-metrics"><div><div class="language-card-number">${num(language.final_passed)}<small>个</small></div><span>最终评测通过</span></div><div class="language-card-target"><strong>${pct(language.quota.progress,1)}</strong><span>配额覆盖</span></div></div><div class="card-quota-track"><span data-width="${language.quota.progress*100}"></span></div></a>`).join('');
   applyWidths($('#language-cards'));
 }
 
@@ -321,10 +343,9 @@ function renderLanguage(){
   $('#metric-heading').textContent=`汇总 ${metric}`;
   $('#language-stats').innerHTML=[
     ['最终评测通过',num(language.final_passed),'个',`按整音色 ${metric} 判定`],
-    ['原定目标',num(quota.target),'个','五个年龄段 · 男 / 女'],
-    ['历史已有',num(quota.existing),'个',`已覆盖 ${num(quota.covered)} 个目标名额`],
-    ['历史配额覆盖',pct(quota.progress,2),'',`${num(quota.covered)} / ${num(quota.target)}`]
+    ...summaryMetrics(quota,quota.groups.length,language.datasets.filter(d=>d.stages.length).length)
   ].map(([label,value,unit,note])=>`<article class="stat"><div class="stat-label">${label}</div><div class="stat-value">${value}${unit?`<small>${unit}</small>`:''}</div><div class="stat-note">${note}</div></article>`).join('');
+  $('#language-quota-panel').hidden=!quota.groups.length;
   $('#language-quota-table').innerHTML=quotaTable(quota);
   $('#language-expansion-progress').innerHTML=expansionProgress(quota);
   $('#language-dataset-cards').innerHTML=language.datasets.map(dataset=>{
@@ -366,17 +387,17 @@ function renderBatchContent(){
   const currentEvaluation=dataset.stages.find(s=>s.id==='s11');
   const inc=dataset.castbox_progress;
   $('.progress-explanation').textContent=dataset.increment_count!=null
-    ?`S04 仅复核三批中原先未通过的片段。新增 ${num(dataset.increment_count)} 段进入 S05–S09。S10 再合入旧批次的 ${num(dataset.carryover_count)} 段，按原录音分组核验声纹。${dataset.held_groups?`另有 ${num(dataset.held_groups)} 组疑似与旧音色重复，已单列复核。`:''}`
+    ?`S04 复核原先未通过的片段。新增 ${num(dataset.increment_count)} 段进入 S05–S09。S10 再合入旧批次的 ${num(dataset.carryover_count)} 段，按原录音分组核验声纹。${dataset.held_groups?`另有 ${num(dataset.held_groups)} 组疑似与旧音色重复，已单列复核。`:''}`
     :dataset.id==='openslr-es'&&dataset.aligned_references
     ?'S10 按录音片段计数，REF 按通过声纹核验的说话人组计数。点击环节可查看指标并试听。'
     :inc
-    ?`L40s3 · 新增 87 个分片分为 ${num(inc.batches)} 批。仅统计各环节已完成的批次。更新于北京时间 ${inc.checked_at.slice(5,16).replace('T',' ')}。`
+    ?`输入分片分为 ${num(inc.batches)} 批。仅统计各环节已完成的批次。更新于北京时间 ${inc.checked_at.slice(5,16).replace('T',' ')}。`
     :dataset.s10_summary&&dataset.aligned_references
-    ?(currentEvaluation?`L40s3 · MiniMax 已生成 ${num(currentEvaluation.generated_clips)} / ${num(currentEvaluation.requested_clips)} 句，独立 ASR 已评分 ${num(currentEvaluation.scored_clips)} 句。每组评满 50 句后判定。`:'本批没有符合 58–65 秒要求的完整句组合，未调用 MiniMax。')
+    ?(currentEvaluation?`MiniMax 已生成 ${num(currentEvaluation.generated_clips)} / ${num(currentEvaluation.requested_clips)} 句，独立 ASR 已评分 ${num(currentEvaluation.scored_clips)} 句。每组评满 50 句后判定。`:'暂无合成评测进度。')
     :dataset.s10_summary
-    ?`L40s3 已完成 S10。表内按片段计数，声纹组数和可拼接组数见上方。更新于北京时间 ${dataset.s10_summary.checked_at.slice(5,16).replace('T',' ')}。`
-    :y?`L40s3 · ${num(y.shards)} 个分片分为 ${num(y.batches)} 批。仅统计各环节已提交的批次，S09 统一去重。更新时间为北京时间 ${y.checked_at.slice(5,16).replace('T',' ')}。`:selection?.trial?'S10 为试跑。表中按片段计数，点击声纹分组可查看复核原因。':selection?'本批执行至 S09。点击环节查看实际判定规则和筛选结果。':formal?'L40s1 全量执行至 S09。各阶段只计入已提交的处理结果。'
-    :pilot?`S01–S04 显示 L40s4 的 ${num(pilot.sample_count)} 段试跑结果。`
+    ?`S10 已完成。表内按片段计数，声纹组数和可拼接组数见上方。更新于北京时间 ${dataset.s10_summary.checked_at.slice(5,16).replace('T',' ')}。`
+    :y?`${num(y.shards)} 个分片分为 ${num(y.batches)} 批。仅统计各环节已提交的批次，S09 统一去重。更新时间为北京时间 ${y.checked_at.slice(5,16).replace('T',' ')}。`:selection?.trial?'S10 为试跑。表中按片段计数，点击声纹分组可查看复核原因。':selection?'本批执行至 S09。点击环节查看实际判定规则和筛选结果。':formal?'全量执行至 S09。各阶段只计入已提交的处理结果。'
+    :pilot?`S01–S04 显示 ${num(pilot.sample_count)} 段试跑结果。`
     :dataset.historical_coverage?'点击有历史进度的步骤可查看本范围的处理记录。'
     :hasStageListening(dataset)?'点击筛选环节可试听样例，查看本轮指标和每段实测值。':'点击筛选环节可查看本轮指标、筛除和待复核原因。';
   $('#dataset-workspace').setAttribute('aria-labelledby',`dataset-tab-${dataset.id}`);
@@ -403,7 +424,7 @@ function renderBatchContent(){
   const durationRule=maxRef==null?`≥${minRef}`:`${minRef}–${num(maxRef)}`;
   const verified=dataset.s10_summary;
   const metrics=inc
-    ?[['增量输入',`${num(inc.hours)} 小时`],['S01 已检查',`${num(inc.processed)} 段`],['S08 已完成',`${num(inc.late_batches)} / ${num(inc.batches)} 批`]]
+    ?[['增量输入',`${num(inc.input_segments)} 段`],['S01 已检查',`${num(inc.processed)} 段`],['S08 已完成',`${num(inc.late_batches)} / ${num(inc.batches)} 批`]]
     :dataset.id==='openslr-es'&&dataset.final_asr_gate?.finalized
     ?[['REF 通过',`${num(dataset.retained)} 组`],['WER 达标',`${num(dataset.final_asr_gate.passed)} 组`],['汇总 WER',pct(dataset.selected_wer,3)]]
     :verified&&dataset.aligned_references
@@ -420,7 +441,7 @@ function renderBatchContent(){
     :prescreen
     ?[[`参考时长预估 ≥${num(prescreen.target_seconds)} 秒`,`${num(prescreen.labels)} 个标签`],
       [`仅计 ≥${num(prescreen.min_cut_seconds)} 秒切片`,`${num(prescreen.labels_with_min_cut)} 个标签`],
-      ...(pilot?[[`L40s4 S04 试跑保留`,`${num(pilot.passed)} 段 · ${num(pilot.passed_seconds)} 秒`]]:[])]
+      ...(pilot?[[`S04 试跑保留`,`${num(pilot.passed)} 段 · ${num(pilot.passed_seconds)} 秒`]]:[])]
     :history
     ?[['音频与元数据已配对',`${num(history.shard_pairs)} 个分片`],['历史 S00 已核验',`${num(history.legacy_s00_recordings)} 条录音`],['历史 S01 已判定',`${num(history.legacy_s01_processed)} 条录音`]]
     :dataset.reference_max_duration_s!=null
@@ -639,7 +660,7 @@ function reasonShare(count,total){
 function stepLabel(id){return id==='reference'?'REF':`S${id.slice(1).padStart(2,'0')}`;}
 const batchStageNames={s2:'人声检测',s4:'音质',s6:'转写核对',s7:'首尾边界',s8:'语速',s9:'文本去重',s10:'声纹核验',reference:'参考音频',s11:'克隆评测'};
 function batchRuleSummary(dataset){
-  if(dataset.whole_sentence)return '<p>首批另有 2 组通过声纹核验，放宽时长上限后补评。完整句优先拼到 65 秒，最低 58 秒，可以超过 65 秒。两份成品分别为 66.612 秒和 65.219 秒。</p><p>组内响度对齐，句间隔 75 毫秒。每组评测 50 句，汇总 CER ≤ 3% 才进入千问标注和交付。</p>';
+  if(dataset.whole_sentence)return '<p>按已核验组选择完整句，优先接近 65 秒，最低 58 秒，可保留超过 65 秒的整句。组内对齐响度，句间隔 75 毫秒。</p>';
   if(dataset.id==='openslr-es'){
     const stats=dataset.s10_summary;
     const gate=dataset.final_asr_gate;
@@ -649,7 +670,7 @@ function batchRuleSummary(dataset){
     if(stats&&dataset.aligned_references)return `<p>有效人声至少 4 秒。同一说话人编号下至少两段录音通过声纹核验，才可组装参考音频。共 ${num(stats.verified_groups)} 组通过声纹核验，另有 ${num(stats.review)} 段待补样或复核。</p><p>先对齐各句响度，再按 75 毫秒间隔拼接完整句。${num(dataset.retained)} 组达到 58–65 秒。${outcome}</p>`;
     return '<p>按说话人编号对西语朗读录音进行分组和文本去重。各阶段的筛选结果见下表。</p>';
   }
-  if(dataset.castbox_progress)return '<p>本批按分片清单排除了首批已处理的 226 个分片。筛选新增录音，按录音内的说话人标签去重，再做声纹核验。达标音色以每组 50 句汇总的字符错误率为准。</p>';
+  if(dataset.castbox_progress)return '<p>按清单排除已处理分片。筛选新增录音，按录音内的说话人标签去重，再做声纹核验。达标音色以每组 50 句汇总的字符错误率为准。</p>';
   const verified=dataset.s10_summary;
   if(verified){
     const v=verified;
@@ -660,9 +681,8 @@ function batchRuleSummary(dataset){
     if(dataset.aligned_references){
       const ref=dataset.stages.find(s=>s.id==='reference');
       const gate=dataset.final_asr_gate;
-      const duration=dataset.id==='castbox-ja-3ghwt0ke-20261218'?'其余 92 组连同句间隔最长 55.45 秒，均未满 58 秒。6 组原素材超过 65 秒，已全部组装。':dataset.id==='castbox-ja-3ghwt0ke'?'首批另有 2 组超出原时长上限，详见「首批补评」。':'';
-      const review=duration+priority+similar;
-      const result=gate?`每组按完整句拼接，句间隔 75 毫秒。响度对齐至组内平均值，真峰值不超过 −1 dBTP。每个音色按 50 句汇总字符错误率，CER ≤ 3% 才进入千问标注。`:'完整句无法拼入 58–65 秒的组暂留，本次没有生成参考音频。';
+      const review=priority+similar;
+      const result=gate?`每组按完整句拼接，句间隔 75 毫秒。响度对齐至组内平均值，真峰值不超过 −1 dBTP。每个音色按 50 句汇总字符错误率，CER ≤ 3% 才进入千问标注。`:'按实际组装时长核验参考音频，未满足要求的组暂留。';
       return `<p>${esc(scope)} ${num(v.verified_groups)} 组通过声纹核验，${num(ref.passed)} 组通过 REF。${review}${prior}</p><p>${result}</p>`;
     }
     const detail=priority+similar+(v.yodas3_pairs?`已完成与日语 YODAS3 的 ${num(v.yodas3_pairs)} 对跨库比对。`:'');
@@ -671,7 +691,7 @@ function batchRuleSummary(dataset){
   const y=dataset.yodas_ja_summary;
   if(y){
     const result=y.complete?`按 75 毫秒句间隔估算，${num(y.ge58)} 组满 58 秒，其中 ${num(y.ge60)} 组满 60 秒。`:'S08 的保留数会随批次增加，最终候选以 S09 全集去重为准。';
-    if(y.reading)return `<p>JVS 仅筛选 100 位说话人的普通朗读，排除耳语和假声。S06 按朗读原文核对转写，字符错误率不超过 5%。${y.complete?result:'正在筛选普通朗读。'}本批止于 S08，未去重、未核验声纹，未计入交付。</p>`;
+    if(y.reading)return `<p>JVS 仅筛选普通朗读，排除耳语和假声。S06 按朗读原文核对转写，字符错误率不超过 5%。${y.complete?result:'正在筛选普通朗读。'}本批止于 S08，未去重、未核验声纹，未计入交付。</p>`;
     const scope=y.video_scope?'日语 Emilia-YODAS 在同一视频内按说话人标签去重，跨视频保留候选。':'日语 YODAS3 按 spk080 全局说话人标签跨视频去重。';
     return `<p>${scope}${result}尚未进行 S10 声纹核验，未计入交付。</p>`;
   }

@@ -22,9 +22,15 @@ pipeline/.venv*
 pipeline/dashboard_site/
 pipeline/vendor/
 
-# Historical per-dataset scripts, run reports, calibration pairs, and doc archives (kept locally, not tracked in Git)
+# Local datasets, reports, dashboard snapshots and calibration inputs
 pipeline/src/datasets/
 pipeline/reports/
 pipeline/resources/genshin-s10-calibration/
 pipeline/resources/castbox-ja.html
 docs/archive/
+/docs/reports/
+/reports/
+/results/
+dashboard-data.json
+/pipeline/resources/dashboard/voice_targets.json
+/pipeline/resources/evaluation/LibriTTS/SPEAKERS.txt

@@ -42,7 +42,7 @@
         <div id="overview-hero" class="overview-hero"></div>
         <div id="overview-expansion-progress" class="quota-progress-panel"></div>
         <div class="section-heading"><h2>语种进度<span id="overview-language-count" class="heading-count">8</span></h2><a class="text-link" href="#languages">查看全部<span data-icon="arrow-right"></span></a></div>
-        <div class="panel table-scroll"><table class="language-table"><thead><tr><th>语种</th><th>原定目标</th><th>历史已有</th><th>还需补充</th><th>配额覆盖</th><th>最终评测通过</th><th><span class="sr-only">查看</span></th></tr></thead><tbody id="overview-languages"></tbody></table></div>
+        <div class="panel table-scroll"><table class="language-table"><thead><tr><th>语种</th><th>原定目标</th><th>已有</th><th>还需补充</th><th>配额覆盖</th><th>最终评测通过</th><th><span class="sr-only">查看</span></th></tr></thead><tbody id="overview-languages"></tbody></table></div>
         <details id="overview-quota-details" class="quota-details"><summary>年龄与性别配额<span data-icon="chevron"></span></summary><div id="overview-quota-breakdown"></div></details>
         <div class="section-heading"><h2>已完成批次</h2><a class="text-link" href="#languages">查看全部语种<span data-icon="arrow-right"></span></a></div>
         <div id="recent-batches" class="batch-grid"></div>
@@ -61,8 +61,10 @@
         <div id="language-stats" class="stats-grid"></div>
         <div id="dataset-tabs" class="dataset-tabs" role="tablist" aria-label="选择数据集"></div>
         <div id="language-summary" role="tabpanel" aria-label="语种总览">
-          <div class="section-heading compact"><h2>年龄与性别配额</h2><span class="quota-legend"><i></i>红色表示数量已足够</span></div>
-          <div id="language-quota-table" class="panel table-scroll"></div>
+          <div id="language-quota-panel" hidden>
+            <div class="section-heading compact"><h2>年龄与性别配额</h2><span class="quota-legend"><i></i>红色表示数量已足够</span></div>
+            <div id="language-quota-table" class="panel table-scroll"></div>
+          </div>
           <div id="language-expansion-progress" class="quota-progress-panel"></div>
           <div class="section-heading"><h2>数据集进度</h2><span class="muted">选择数据集查看试听与筛选明细</span></div>
           <div id="language-dataset-cards" class="dataset-overview-grid"></div>

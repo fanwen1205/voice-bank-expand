@@ -13,4 +13,4 @@ stages:
     max_seconds: null      # 整句优先，允许超过 65s
   s10:
     group_by: speaker
-    threshold: 0.7311599057361601  # 仅用于复现该历史批次，新语料请重新定标
+    threshold: 0.7311599057361601  # 仅用于此数据集，新语料请重新定标

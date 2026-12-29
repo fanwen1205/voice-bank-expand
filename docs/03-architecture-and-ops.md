@@ -89,7 +89,7 @@ curl -fsS http://127.0.0.1:8890/api/snapshot | python3 -c 'import json,sys; d=js
 "$PY" -m http.server 8891 --bind 127.0.0.1 --directory pipeline/dashboard_site/current
 ```
 
-历史看板包含固定语料、进度、试听及交付路由，依赖完整的历史目录和[旧阶段规则](../pipeline/resources/dashboard/stage_rules.md)。仅在原工作区有相应资料并确需使用时，设置 `VOICE_BANK_LEGACY_DASHBOARD=1` 后启动。新数据集无需恢复历史报告。
+已按旧目录布局保存批次的工作区可以设置 `VOICE_BANK_LEGACY_DASHBOARD=1` 启用兼容模式。该模式需要本地批次文件，展示的规则来自[筛选规范](01-pipeline-overview.md)。如需按年龄和性别统计配额，可在本地提供 `work/voice_targets.json`。新数据集直接使用默认模式。
 
 ## 验证边界
 

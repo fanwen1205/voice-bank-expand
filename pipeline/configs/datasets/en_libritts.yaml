@@ -10,4 +10,4 @@ stages:
     max_seconds: null
   s10:
     group_by: speaker
-    threshold: 0.4043452387429632  # 仅用于复现该历史批次，新语料请重新定标
+    threshold: 0.4043452387429632  # 仅用于此数据集，新语料请重新定标
