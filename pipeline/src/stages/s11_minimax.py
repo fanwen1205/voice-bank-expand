@@ -10,10 +10,9 @@ import wave
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urlsplit
 
-import requests
-
+from pipeline.src.stages.s11_contract import qualified_voices
+from pipeline.src.shared.locking import directory_lock
 from pipeline.src.shared.common import PCM_RATE as RATE, decode_pcm, sha256, store_json
 
 
@@ -121,6 +120,7 @@ class RateLimit:
 
 
 def call(session, limiter, log, endpoint, request_id, *, retries=3, **kwargs):
+    import requests
     for attempt in range(1, retries + 2):
         limiter.wait()
         start = datetime.now(timezone.utc)
@@ -239,10 +239,13 @@ def generate_voice(out, voice, limiter, lang=None):
         with results.open(encoding="utf-8", newline="") as stream:
             rows = {row["utt_id"]: row for row in csv.DictReader(stream)}
     pending = []
-    for item in voice["utterances"]:
+    for raw_item in voice["utterances"]:
+        # csv.DictReader always returns strings, including "" for a missing speaker.
+        speaker = raw_item.get("speaker_id")
+        item = dict(raw_item, speaker_id="" if speaker is None else str(speaker))
         path = output / (item["utt_id"] + ".wav")
         row = rows.get(item["utt_id"], {})
-        if (row.get("remote_voice_id") == vid and row.get("model") == MODEL
+        if (row.get("status") == "ok" and row.get("remote_voice_id") == vid and row.get("model") == MODEL
                 and str(path) == row.get("output_path")
                 and all(row.get(key) == item[key] for key in ("speaker_id", "target_text", "ref_audio", "language"))):
             if not path.is_file() and matching_wav(path.with_suffix(".pending"), row):
@@ -257,6 +260,7 @@ def generate_voice(out, voice, limiter, lang=None):
     if not key:
         raise RuntimeError("MINIMAX_API_KEY is required (set in .env or environment) for pending S11 synthesis")
     log = output / "api_calls.jsonl"
+    import requests
     with requests.Session() as session:
         session.headers["Authorization"] = f"Bearer {key}"
         remote_id = register(session, limiter, log, output, voice, lang=lang or voice.get("language"))
@@ -295,10 +299,31 @@ def main():
     parser.add_argument("--out", required=True, help="S11 输出目录")
     parser.add_argument("--language", default=None, help="语种代码（en/ja/es/ko/pt/id/vi/th）")
     parser.add_argument("--workers", type=int, default=4, help="并发音色数（默认 4）")
+    parser.add_argument("--allow-minimax-upload", action="store_true",
+                        help="明确允许把 REF 上传到 MiniMax，并进行可能计费的克隆和合成")
+    parser.add_argument("--max-voices", type=int, help="超出本轮授权的音色上限时停止，不截断")
     args = parser.parse_args()
-    plan = json.loads(Path(args.plan).read_text(encoding="utf-8"))
-    voices = plan["voices"] if isinstance(plan, dict) else plan
-    generate(Path(args.out), voices, lang=args.language, max_workers=args.workers)
+    if not args.allow_minimax_upload:
+        parser.error("需显式指定 --allow-minimax-upload 才能上传音频")
+    if args.workers < 1 or (args.max_voices is not None and args.max_voices < 0):
+        parser.error("并发数必须为正整数，音色上限不能为负")
+    out = Path(args.out).resolve()
+    if Path(args.plan).resolve() != out / "plan.json":
+        parser.error("仅允许执行本批次目录中的计划")
+    with directory_lock(out, wait=False):
+        run_qualified(args, parser, out)
+
+
+def run_qualified(args, parser, out):
+    plan = json.loads((out / "plan.json").read_text(encoding="utf-8"))
+    if plan["config"].get("generation_adapters", {}).get("minimax") != adapter(plan["config"]["language"]):
+        parser.error("合成器与评测计划不符")
+    voices = qualified_voices(out, plan, language=args.language)
+    if args.max_voices is not None and len(voices) > args.max_voices:
+        parser.error(f"REF 通过 {len(voices)}，超出上限 {args.max_voices}")
+    print(f"MiniMax 允许队列 {len(voices)} 个音色，最多 {50*len(voices)} 条目标句（不含重试）", flush=True)
+    if voices:
+        generate(out, voices, lang=args.language, max_workers=args.workers)
 
 
 if __name__ == "__main__":

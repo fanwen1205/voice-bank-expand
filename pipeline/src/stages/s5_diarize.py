@@ -12,9 +12,9 @@ import time
 from collections import Counter, defaultdict
 from pathlib import Path
 
-import numpy as np
 from tqdm import tqdm
 
+from pipeline.src.shared.checkpoints import retry_errors
 from pipeline.src.shared.common import ROOT, DEFAULT_RUN, build_tasks, dump_line, iter_task_audio, read_jsonl, write_jsonl
 from pipeline.src.shared.common import stage_output
 from pipeline.src.stages.s3_yamnet import crop_candidate
@@ -207,6 +207,7 @@ def main():
             latest[r["audio_id"]] = r
         if set(latest)-{r["audio_id"] for r in rows}:
             ap.error("已有结果不属于本次输入")
+    retry_errors(res, latest, "s5")
     pending = [r for r in rows if r["audio_id"] not in latest]
     print(f"S1~S4 全通过 {len(rows)} 条；已完成 {len(latest)}，待处理 {len(pending)}", flush=True)
     t0 = time.time()
@@ -224,6 +225,7 @@ def main():
     write_jsonl(out/"rejected.jsonl", (r for r in results if not r["s5_pass"]))
     write_jsonl(out/"review.jsonl", (c for r in results for c in r["s5_review_candidates"]))
     summary = summarize(results, cfg)
+    summary["errors"] = sum(bool(r.get("s5_error")) for r in results)
     summary["inference_device_this_run"] = model.device if model is not None else None
     summary["elapsed_s_this_run"] = round(time.time()-t0, 2)
     (out/"summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")

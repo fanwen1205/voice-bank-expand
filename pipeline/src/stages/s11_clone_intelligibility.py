@@ -18,9 +18,12 @@ from pathlib import Path
 
 import numpy as np
 
+from pipeline.src.shared.eligibility import eligible
+from pipeline.src.shared.checkpoints import source_fingerprint
+from pipeline.src.stages.s11_contract import generation_records, qualified_voices, verify_generated
 from pipeline.src.shared.common import (
     REFERENCE_MAX_SECONDS, REFERENCE_MIN_SECONDS, REFERENCE_TARGET_SECONDS,
-    ROOT, WORK, ffmpeg_decode, read_jsonl, write_jsonl,
+    ROOT, ffmpeg_decode, read_jsonl, store_json, write_jsonl,
 )
 from pipeline.src.stages.s4_dnsmos import sha256
 from pipeline.src.stages.s6_asr import LANGUAGES,normalize
@@ -30,7 +33,7 @@ from pipeline.src.stages.s9_text_dedup import quality_key
 from pipeline.src.stages.s10_speaker_consistency import validate_record as validate_s9_record
 
 HERE=Path(__file__).resolve()
-ASR_PYTHON=ROOT.parent/'tts_eval/envs/asr/bin/python'
+ASR_PYTHON=Path(sys.executable)
 BACKENDS={
     'qwen':dict(python=ROOT/'model/qwen3_tts/.venv/bin/python',script=ROOT/'model/qwen3_tts/scripts/batch_generate.py',
                 model=ROOT/'model/Qwen3-TTS-12Hz-1.7B-Base'),
@@ -89,9 +92,8 @@ def group_records(rows,diagnostic):
     groups={}
     for r in rows:
         if diagnostic:key=('diagnostic_candidate',r['audio_id'])
-        elif r.get('voice_id'):key=('voice_id',r['voice_id'])
         elif r.get('s10_group'):key=('s10_group',json.dumps(r['s10_group'],ensure_ascii=False))
-        else:raise ValueError('正式候选缺少已验证的 voice_id 或 S10 分组')
+        else:raise ValueError('正式候选缺少已验证的 S10 分组')
         groups.setdefault(key,[]).append(r)
     return list(groups.items())
 
@@ -150,7 +152,8 @@ def build_reference(records, path, target_s=REFERENCE_TARGET_SECONDS, gap_s=.075
 
     def decoded():
         for rec in sorted(records, key=order_key):
-            text = rec.get('reference_text') or rec.get('s6_asr_text')
+            text = (rec.get('s6_asr_text') if rec.get('s6_mode') == 'dual_asr'
+                    or rec.get('reference_text_reliable') is False else rec.get('reference_text') or rec.get('s6_asr_text'))
             if not isinstance(text, str) or not text.strip():
                 raise ValueError('参考片段没有可用文本')
             audio = read_cut(rec)
@@ -187,7 +190,7 @@ def build_reference(records, path, target_s=REFERENCE_TARGET_SECONDS, gap_s=.075
             parts.append(np.zeros(gap_frames, dtype=np.float32))
             cursor += gap_frames
         stop = cursor + len(audio)
-        segments.append(dict(audio_id=rec['audio_id'], source_start_s=rec['start_s'], source_end_s=rec['end_s'],
+        segments.append(dict(audio_id=rec['audio_id'], text=text, source_start_s=rec['start_s'], source_end_s=rec['end_s'],
                              reference_start_s=cursor / rate, reference_end_s=stop / rate))
         parts.append(audio)
         texts.append(text)
@@ -222,43 +225,62 @@ def prepare(args):
         validate_record(r,args.diagnostic)
         if r['audio_id'] in ids:raise ValueError('重复输入 audio_id')
         ids.add(r['audio_id'])
-    texts=read_texts(text_path,args.count)
+    languages = {r["language"] for r in rows}
+    language = args.language or (next(iter(languages)) if len(languages)==1 else text_path.stem)
+    if language not in LANGUAGES or languages - {language}:
+        raise ValueError("计划只允许同一语种的候选")
+    if not args.diagnostic and args.count != 50:
+        raise ValueError("正式 S11 固定 50 句，短测试请使用独立诊断目录")
+    if (not math.isfinite(args.target_seconds) or not 0 < args.min_seconds <= args.target_seconds
+            or (args.max_seconds is not None and (not math.isfinite(args.max_seconds)
+                                                  or args.max_seconds < args.target_seconds))):
+        raise ValueError("需满足 0 < REF 最短 ≤ 目标 ≤ 最长，最长可以为 none")
+    texts=read_texts(text_path,args.count,language)
+    if len(texts.get(language,[])) != args.count:
+        raise ValueError("评测文本条数不符")
     for r in rows:
         if len(texts.get(r['language'],[]))!=args.count:
             raise ValueError(f"{r['language']} 需要 {args.count} 条不重复测试文本")
-    identity=dict(input=str(inp),input_sha256=sha256(inp),texts=str(text_path),texts_sha256=sha256(text_path),
-                  diagnostic=args.diagnostic,count=args.count,max_error_rate=args.max_error_rate,
-                  seed=args.seed,batch_size=args.batch_size,max_new_tokens=512,retries=2,
-                  asr_batch_size=args.asr_batch_size,
-                  voice_rejection_policy=None,reference_gap_s=.075,target_reference_s=60.,
-                  generation_adapters={k:dict(script=str(v['script']),script_sha256=sha256(v['script']),
-                                              model=str(v['model']),model_config_sha256=sha256(v['model']/'config.json'))
-                                       for k,v in BACKENDS.items() if k in {backend_for(r['language']) for r in rows}})
-    plan_path=out/'plan.json'
+    if args.backend == "minimax":
+        from pipeline.src.stages.s11_minimax import adapter
+        adapters = {"minimax": adapter(language)}
+    else:
+        key = backend_for(language)
+        local = BACKENDS[key]
+        adapters = {key: dict(script=str(local["script"]), script_sha256=sha256(local["script"]),
+                              model=str(local["model"]), model_config_sha256=sha256(local["model"]/"config.json"))}
+    identity = dict(schema_version=2, language=language, backend=args.backend,
+                    input=str(inp), input_sha256=sha256(inp), sources_stat_sha256=source_fingerprint(rows),
+                    texts=str(text_path), texts_sha256=sha256(text_path), diagnostic=args.diagnostic,
+                    count=args.count, max_error_rate=args.max_error_rate, seed=args.seed,
+                    batch_size=args.batch_size, max_new_tokens=512, retries=2,
+                    asr_model=str(Path(args.asr_model).resolve()), asr_batch_size=args.asr_batch_size,
+                    voice_rejection_policy=None, reference_gap_s=.075, target_reference_s=args.target_seconds,
+                    min_reference_duration_s=args.min_seconds, max_reference_duration_s=args.max_seconds,
+                    reference_loudness_policy=SEGMENT_MEAN_LOUDNESS, generation_adapters=adapters)
+    plan_path = out / "plan.json"
     if plan_path.exists():
-        plan=json.loads(plan_path.read_text())
-        for key in ('min_reference_duration_s', 'max_reference_duration_s',
-                    'reference_loudness_policy', 'reference_loudness_target_lufs'):
-            if key in plan['config']:
-                identity[key] = plan['config'][key]
-        if plan['config']!=identity:raise ValueError('输入、文本或生成参数变化，请使用新输出目录')
-        for v in plan['voices']:
-            if sha256(v['reference_audio_path'])!=v['reference_sha256']:
-                raise ValueError('参考音频已变化，不能混用既有生成结果')
-        print('现有计划与配置匹配，可续跑',flush=True);return
-    identity['reference_loudness_policy'] = SEGMENT_MEAN_LOUDNESS
-    if not args.diagnostic:
-        identity.update(min_reference_duration_s=REFERENCE_MIN_SECONDS, max_reference_duration_s=REFERENCE_MAX_SECONDS)
-    out.mkdir(parents=True,exist_ok=True);voices=[]
+        plan = json.loads(plan_path.read_text(encoding="utf-8"))
+        if plan["config"] != identity:
+            raise ValueError("输入、文本或生成参数变化，请使用新输出目录")
+        for v in plan["voices"]:
+            if sha256(v["reference_audio_path"]) != v["reference_sha256"]:
+                raise ValueError("参考音频已变化，不能混用既有生成结果")
+        print("现有计划与配置匹配，可续跑", flush=True)
+        return
+    out.mkdir(parents=True,exist_ok=True)
+    voices = []
+    short_groups = []
     for key,group in group_records(rows,args.diagnostic):
         languages={r['language'] for r in group}
         if len(languages)!=1:raise ValueError('同一音色组语言不一致')
-        language=next(iter(languages));backend=backend_for(language)
+        language=next(iter(languages));backend='minimax' if args.backend=='minimax' else backend_for(language)
         vid=('diag_' if args.diagnostic else 'voice_')+hashlib.sha256(json.dumps(key).encode()).hexdigest()[:16]
         path = out/'references'/f'{vid}.wav'
-        maximum = None if args.diagnostic else REFERENCE_MAX_SECONDS
-        reference=build_reference(group,path,maximum_s=maximum)
-        if not args.diagnostic and reference['duration_s'] < REFERENCE_MIN_SECONDS:
+        maximum = None if args.diagnostic else args.max_seconds
+        reference=build_reference(group,path,target_s=args.target_seconds,minimum_s=args.min_seconds,maximum_s=maximum)
+        if not args.diagnostic and reference['duration_s'] < args.min_seconds:
+            short_groups.append(dict(group=key, duration_s=reference['duration_s'], candidate_ids=[r['audio_id'] for r in group]))
             if reference['reference_audio_path'] is not None:
                 path.unlink()
             continue
@@ -272,10 +294,11 @@ def prepare(args):
             writer=csv.DictWriter(f,fieldnames=list(utterances[0]));writer.writeheader();writer.writerows(utterances)
         voices.append(dict(voice_id=vid,speaker_id=group[0].get('speaker_id'),language=language,backend=backend,
                            manifest=str(manifest),utterances=utterances,diagnostic=args.diagnostic,
-                           upstream_pass=all(all(r.get(f's{i}_pass') is True for i in range(1,11)) for r in group),
+                           upstream_pass=all(eligible(r,10) for r in group),
                            source_records=group,**reference))
     plan=dict(config=identity,voices=voices)
-    plan_path.write_text(json.dumps(plan,ensure_ascii=False,indent=2),encoding='utf-8')
+    write_jsonl(out/'unassembled.jsonl', short_groups)
+    store_json(plan_path, plan)
     print(f'已准备 {len(voices)} 个音色，每音色 {args.count} 条，共 {len(voices)*args.count} 条',flush=True)
 
 
@@ -313,23 +336,65 @@ def voice_statistics(clips,requested):
                 voice_verdict=None,voice_rejection_policy=None)
 
 
-def score_voice(out,voice_id):
+def selected_voices(out, plan):
+    if plan["config"].get("backend") == "minimax" and not plan["config"]["diagnostic"]:
+        return qualified_voices(out, plan)
+    return plan["voices"]
+
+
+def score_version(out, cfg):
+    from pipeline.src.stages import s6_asr
+    model = Path(cfg.get("asr_model", ROOT/"model/Qwen3-ASR-1.7B"))
+    identity = dict(plan=sha256(out/"plan.json"), script=sha256(HERE),
+                    normalization=sha256(Path(s6_asr.__file__)), model=str(model),
+                    configs={p.name: sha256(p) for p in sorted(model.glob("*.json"))},
+                    weights={p.name: (p.stat().st_size, p.stat().st_mtime_ns)
+                             for p in sorted(model.glob("*.safetensors"))})
+    return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+
+
+def score_all(out, device):
+    plan = json.loads((out/"plan.json").read_text(encoding="utf-8"))
+    if plan["config"].get("diagnostic"):
+        raise ValueError("正式评分不可使用诊断计划")
+    selected = selected_voices(out, plan)
+    cache = {}
+    version = score_version(out, plan["config"])
+    for voice in selected:
+        score_voice(out, voice["voice_id"], voice=voice, cfg=plan["config"],
+                    version=version, cache=cache, device=device)
+    summary = collect(out)
+    if summary["complete_voices"] != len(selected):
+        raise ValueError("评分未完成，检查缺失或失败的句子后续跑 s11_score")
+
+
+def score_voice(out, voice_id, *, voice=None, cfg=None, version=None, cache=None, device="cuda:0"):
     from pipeline.src.stages.s6_asr import QwenASR
-    plan=json.loads((out/'plan.json').read_text());cfg=plan['config']
-    voice=next(v for v in plan['voices'] if v['voice_id']==voice_id)
+    if voice is None:
+        plan = json.loads((out/"plan.json").read_text(encoding="utf-8"))
+        cfg = plan["config"]
+        voice = next(v for v in selected_voices(out, plan) if v["voice_id"] == voice_id)
+    version = version or score_version(out, cfg)
+    cache = cache if cache is not None else {}
+    check_mm = cfg.get("backend") == "minimax" and not cfg["diagnostic"]
+    receipts = generation_records(out, voice) if check_mm else {}
     scored_dir=out/'scores'/voice_id;scored_dir.mkdir(parents=True,exist_ok=True)
     path=scored_dir/'results.jsonl'
     old={r['utt_id']:r for r in read_jsonl(path)} if path.exists() else {}
     results=[];pending=[];batch_size=cfg.get('asr_batch_size',1)
     for item in voice['utterances']:
         audio=out/'generated'/voice_id/(item['utt_id']+'.wav')
-        record=dict(utt_id=item['utt_id'],voice_id=voice_id,target_text=item['target_text'],
+        record=dict(utt_id=item['utt_id'],voice_id=voice_id,target_text=item['target_text'],score_version=version,
                     language=voice['language'],audio_path=str(audio),diagnostic=voice['diagnostic'],
                     status='synthesis_failed',error=None,asr_text=None,error_rate=None,intelligibility_pass=False)
         if audio.is_file():
-            audio_hash=sha256(audio)
-            if item['utt_id'] in old and old[item['utt_id']]['status']=='scored' and old[item['utt_id']].get('audio_sha256')==audio_hash:
-                results.append(old[item['utt_id']]);continue
+            audio_hash = verify_generated(out, voice, item, receipts) if check_mm else sha256(audio)
+            prior = old.get(item["utt_id"], {})
+            if (prior.get("status") == "scored" and prior.get("audio_sha256") == audio_hash
+                    and prior.get("target_text") == item["target_text"] and prior.get("score_version") == version
+                    and prior.get("voice_id") == voice_id and prior.get("language") == voice["language"]):
+                results.append(prior)
+                continue
             record['audio_sha256']=audio_hash
             try:
                 pcm,err=ffmpeg_decode(audio,1,out_sr=16000)
@@ -341,8 +406,10 @@ def score_voice(out,voice_id):
                 record.update(status='asr_failed',error=str(exc)[:1500])
         else:record['error']='Expected synthesis WAV is missing; inspect generation log'
         results.append(record)
-    model_path=Path(cfg.get('asr_model',ROOT.parent/'tts_eval/models/Qwen3-ASR-1.7B'))
-    model=QwenASR(model_path,'cuda:0',1024,batch_size) if pending else None
+    if pending and "model" not in cache:
+        model_path = Path(cfg.get("asr_model", ROOT/"model/Qwen3-ASR-1.7B"))
+        cache["model"] = QwenASR(model_path, device, 1024, batch_size)
+    model = cache.get("model")
     for start in range(0,len(pending),batch_size):
         batch=pending[start:start+batch_size]
         try:
@@ -377,13 +444,23 @@ def score_voice(out,voice_id):
 
 
 def collect(out):
-    plan=json.loads((out/'plan.json').read_text());voices=[];clips=[]
-    for voice in plan['voices']:
+    plan=json.loads((out/'plan.json').read_text(encoding='utf-8'));voices=[];clips=[]
+    version = score_version(out, plan["config"])
+    check_mm = plan["config"].get("backend") == "minimax" and not plan["config"]["diagnostic"]
+    for voice in selected_voices(out, plan):
         path=out/'scores'/voice['voice_id']/'results.jsonl'
         rows=list(read_jsonl(path)) if path.exists() else []
         expected={r['utt_id'] for r in voice['utterances']}
         if len({r['utt_id'] for r in rows})!=len(rows) or any(r['utt_id'] not in expected for r in rows):
             raise ValueError('评测结果含重复或不属于当前计划的 ID')
+        if check_mm:
+            items = {item["utt_id"]: item for item in voice["utterances"]}
+            receipts = generation_records(out, voice)
+            for row in rows:
+                if row["status"] == "scored":
+                    if row.get("score_version") != version:
+                        raise ValueError("评分配置、模型或计划有变化，请重新执行 s11_score")
+                    verify_generated(out, voice, items[row["utt_id"]], receipts, score=row)
         stats=voice_statistics(rows,len(expected))
         voices.append(dict(voice_id=voice['voice_id'],speaker_id=voice['speaker_id'],language=voice['language'],
                            diagnostic=voice['diagnostic'],upstream_pass=voice['upstream_pass'],
@@ -411,19 +488,22 @@ def collect(out):
                  voice_rejection_policy=None,config=plan['config'])
     # 按语言分别累计原始编辑计数，避免平均各句/各音色错误率或混合 WER 与 CER。
     summary['by_language']={}
+    summary['score_version']=version
+    summary['plan_sha256']=sha256(out/'plan.json')
     for language in sorted({v['language'] for v in voices}):
         group=[r for r in clips if r['language']==language]
         requested=sum(v['requested'] for v in voices if v['language']==language)
         summary['by_language'][language]=dict(metric=evaluation_metric(language),
                                               **voice_statistics(group,requested))
     (out/'summary.json').write_text(json.dumps(summary,ensure_ascii=False,indent=2),encoding='utf-8')
-    if not summary['diagnostic']:
+    if not summary['diagnostic'] and not check_mm:
         publish_final_asr(out)
     print(json.dumps(summary,ensure_ascii=False,indent=2),flush=True)
+    return summary
 
 
 def run(out,gpus,*,voice_ids=None,before_gpu_use=None,collect_at_end=True):
-    plan=json.loads((out/'plan.json').read_text());cfg=plan['config']
+    plan=json.loads((out/'plan.json').read_text(encoding='utf-8'));cfg=plan['config']
     ids=[g.strip() for g in gpus.split(',') if g.strip()]
     if not ids or len(set(ids))!=len(ids) or any(not g.isdigit() for g in ids):raise ValueError('GPU 编号须为不重复的整数')
     (out/'logs').mkdir(exist_ok=True)
@@ -434,8 +514,7 @@ def run(out,gpus,*,voice_ids=None,before_gpu_use=None,collect_at_end=True):
             raise ValueError('待评测音色与当前计划不符')
     remote = [voice for voice in voices if voice['backend'] == 'minimax']
     if remote:
-        from pipeline.src.stages.s11_minimax import generate
-        generate(out, remote)
+        raise ValueError("MiniMax 计划必须通过 s11_minimax 显式授权，之后运行 score-all")
     def worker(gpu,voices):
         for voice in voices:
             vid=voice['voice_id']
@@ -478,14 +557,23 @@ def main():
     p.add_argument('--max-error-rate',type=float,default=.05);p.add_argument('--seed',type=int,default=42)
     p.add_argument('--batch-size',type=int,default=4)
     p.add_argument('--asr-batch-size',type=int,default=1)
+    p.add_argument('--asr-model',default=str(ROOT/'model/Qwen3-ASR-1.7B'))
+    p.add_argument('--language', choices=tuple(LANGUAGES))
+    p.add_argument('--backend', choices=('minimax','legacy'), default='minimax')
+    p.add_argument('--min-seconds', type=float, default=REFERENCE_MIN_SECONDS)
+    p.add_argument('--target-seconds', type=float, default=REFERENCE_TARGET_SECONDS)
+    p.add_argument('--max-seconds', type=lambda s: None if s.lower() in ('none','null') else float(s),
+                   default=REFERENCE_MAX_SECONDS)
     p=sub.add_parser('run');p.add_argument('--out',required=True);p.add_argument('--gpus',default='1,2')
     p=sub.add_parser('score');p.add_argument('--out',required=True);p.add_argument('--voice-id',required=True)
+    p=sub.add_parser('score-all');p.add_argument('--out',required=True);p.add_argument('--device',default='cuda:0')
     p=sub.add_parser('collect');p.add_argument('--out',required=True)
     args=ap.parse_args()
     if args.phase=='prepare':
         if args.count<1 or args.batch_size<1 or args.asr_batch_size<1 or not np.isfinite(args.max_error_rate) or not 0<=args.max_error_rate<=1:
             ap.error('count/batch-size 须为正整数；错误率阈值须在 0~1')
         prepare(args)
+    elif args.phase=='score-all':score_all(Path(args.out).resolve(),args.device)
     elif args.phase=='run':run(Path(args.out).resolve(),args.gpus)
     elif args.phase=='score':score_voice(Path(args.out).resolve(),args.voice_id)
     else:collect(Path(args.out).resolve())

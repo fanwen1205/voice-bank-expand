@@ -7,3 +7,6 @@ stages:
     min_ovrl: 3.4          # 3.5 -> 3.4，保留严格 S7
   s7:
     mode: strict
+  s10:
+    group_by: speaker
+    threshold: 0.7311599057361601  # 仅用于复现该历史批次，新语料请重新定标

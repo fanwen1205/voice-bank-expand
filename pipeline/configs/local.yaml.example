@@ -6,15 +6,18 @@ envs:
   dnsmos_gpu: pipeline/.venv_dnsmos_gpu/bin/python
   pyannote: pipeline/.venv_pyannote/bin/python
   ja_rate: pipeline/.venv_ja/bin/python
-  asr: /path/to/envs/asr/bin/python
-  speaker: /path/to/envs/speaker/bin/python
+  asr: pipeline/.venv_asr/bin/python
+  speaker: pipeline/.venv_speaker/bin/python
   export: pipeline/.venv/bin/python
-  xvoice_root: /path/to/envs/x-voice
+  omni: pipeline/.venv_omni/bin/python
+  xvoice_root: ""  # 默认使用系统 eSpeak NG，可填写已有 x-voice 目录
   cuda_nvidia_root: ""
 
 # 可选：按本机路径覆盖模型权重目录或 S10 校准报告
 # models:
 #   asr: /path/to/Qwen3-ASR-1.7B
+#   dnsmos: /path/to/sig_bak_ovr.onnx
+#   omni: /path/to/Qwen3-Omni-30B-A3B-Instruct
 # stages:
 #   s10:
 #     calibration: /path/to/calibration_report.json

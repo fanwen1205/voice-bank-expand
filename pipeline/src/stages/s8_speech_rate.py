@@ -14,6 +14,7 @@ from collections import Counter, defaultdict
 from importlib.metadata import version
 from pathlib import Path
 
+from pipeline.src.shared.eligibility import accepted, eligible
 from pipeline.src.shared.common import DEFAULT_JA_MORA_RANGE, DEFAULT_RUN, read_jsonl, write_jsonl
 from pipeline.src.shared.common import stage_output
 from pipeline.src.stages.s4_dnsmos import sha256
@@ -32,7 +33,7 @@ def validate_record(rec, diagnostic=False):
     if diagnostic:
         if not isinstance(rec.get('s7_pass'), bool):
             raise ValueError(f"{rec['audio_id']}: 诊断也须保留真实的 S7 判定，不能缺失 s7_pass")
-    elif rec.get('s7_pass') is not True:
+    elif not accepted(rec, 7):
         raise ValueError(f"{rec['audio_id']}: 正式 S8 只接受 S1~S7 全通过的候选")
 
 
@@ -85,7 +86,7 @@ def evaluate(rec,min_wpm,max_wpm,diagnostic=False,*,ja_mora_range=DEFAULT_JA_MOR
     validate_record(rec,diagnostic)
     language=rec['language']
     out=dict(rec,s8_mode='diagnostic' if diagnostic else 'pipeline',
-             s8_upstream_pass=all(rec.get(f's{i}_pass') is True for i in range(1,8)),
+             s8_upstream_pass=eligible(rec, 7),
              s8_pass=False,s8_rate_pass=False,s8_reasons=[],s8_error=None,
              s8_speech_duration_s=None,s8_segment_duration_s=None,s8_merged_vad_segments=[])
     if language=='ja':
@@ -256,7 +257,7 @@ def main():
     if args.compare_with and (args.compare_with.resolve()==out or args.limit or args.diagnostic):
         ap.error('整批对比须使用独立输出目录和完整的正式输入')
     es_frontend=None
-    if args.es_syllables_per_second:
+    if args.es_syllables_per_second and inp.stat().st_size:
         from phonemizer.backend.espeak.wrapper import EspeakWrapper
         es_frontend=EspeakWrapper()
         es_frontend.set_voice('es')
@@ -321,6 +322,7 @@ def main():
                threshold_status='configured_default' if defaults else 'command_line_override')
     comparison=compare_previous(rows,args.compare_with,input_hash) if args.compare_with else {}
     summary=summarize(rows,cfg)
+    summary["errors"] = sum(bool(r.get("s8_error")) for r in rows)
     if comparison:
         summary.update(comparison)
     if es_frontend:

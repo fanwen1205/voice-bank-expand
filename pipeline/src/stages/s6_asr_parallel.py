@@ -1,7 +1,7 @@
 """Run the existing S6 CLI on independent GPU shards and verify their union."""
 import argparse
 import csv
-import fcntl
+from pipeline.src.shared.locking import lock_file
 import json
 import math
 import os
@@ -22,7 +22,7 @@ def main():
     ap.add_argument('--out', required=True, type=Path)
     ap.add_argument('--gpus', required=True, help='Physical GPU indices, comma separated')
     ap.add_argument('--batch-size', type=int, default=16)
-    ap.add_argument('--model', type=Path, default=ROOT.parent/'tts_eval/models/Qwen3-ASR-1.7B')
+    ap.add_argument('--model', type=Path, default=ROOT/'model/Qwen3-ASR-1.7B')
     args = ap.parse_args()
     gpus = args.gpus.split(',')
     if not all(g.isdigit() for g in gpus) or len(set(gpus)) != len(gpus) or args.batch_size < 1:
@@ -35,7 +35,7 @@ def main():
         ap.error('No S5-passed candidates')
     out.mkdir(parents=True, exist_ok=True)
     with (out/'.driver.lock').open('a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        lock_file(lock)
         size = math.ceil(len(rows)/args.batch_size/len(gpus))*args.batch_size
         jobs = [(gpu, rows[i:i+size]) for gpu, i in zip(gpus, range(0, len(rows), size))]
         cfg = dict(driver='s6_asr_parallel_v1', input=str(inp), input_sha256=sha256(inp),
@@ -90,9 +90,7 @@ def main():
         for original, result in zip(rows, ordered):
             assert all(result[k] == v for k, v in original.items()), 'Upstream fields changed'
         write_jsonl(out/'results.jsonl', ordered)
-        write_jsonl(out/'passed.jsonl', (r for r in ordered if r['s6_pass']))
-        write_jsonl(out/'rejected.jsonl', (r for r in ordered if not r['s6_pass']))
-        write_jsonl(out/'review.jsonl', (r for r in ordered if r['s6_review_required']))
+        core.publish_decisions(out, ordered)
         fields = ['audio_id', 'speaker_id', 'reference_text', 's6_asr_text', 's6_metric', 's6_error_rate',
                   's6_substitutions', 's6_deletions', 's6_insertions', 's6_pass', 's6_reasons']
         with (out/'scores.csv').open('w', newline='', encoding='utf-8') as f:

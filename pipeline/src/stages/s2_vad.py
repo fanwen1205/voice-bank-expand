@@ -44,6 +44,8 @@ from tqdm import tqdm
 
 from pipeline.src.shared.common import DEFAULT_RUN, build_tasks, dump_line, ffmpeg_decode, iter_task_audio, read_jsonl, write_jsonl
 from pipeline.src.shared.common import DEFAULT_BOUNDARY_MARGIN_S, stage_output
+from pipeline.src.shared.checkpoints import checkpoint
+from pipeline.src.shared.manifest import trusted_text
 
 SR = 16000
 CFG = {}
@@ -56,6 +58,16 @@ NEW_FIELDS = ("source_audio_id", "start_s", "end_s", "segment_duration_s", "vad_
 
 
 def init_worker(cfg):
+    # A Pool respawns failed initializers indefinitely. Surface a bad environment
+    # as a task failure instead so the parent process can stop the batch.
+    MODEL.clear()
+    try:
+        load_vad(cfg)
+    except Exception as exc:
+        MODEL["init_error"] = f"{type(exc).__name__}: {exc}"
+
+
+def load_vad(cfg):
     import torch
     from silero_vad import get_speech_timestamps, load_silero_vad
     torch.set_num_threads(1)
@@ -68,12 +80,14 @@ def init_worker(cfg):
 def failed(rec, reason, error=None):
     out = dict(rec)
     out.update({k: None for k in NEW_FIELDS})
-    out.update(audio_id=f"{rec['audio_id']}_s000", source_audio_id=rec["audio_id"],
+    out.update(audio_id=f"{rec['audio_id']}_s000", source_audio_id=rec.get("source_audio_id") or rec["audio_id"],
                s2_pass=False, s2_reasons=[reason], s2_error=error)
     return out
 
 
 def run_vad(x):
+    if not x.flags.writeable:
+        x = x.copy()
     ts = MODEL["fn"](MODEL["torch"].from_numpy(x), MODEL["model"], sampling_rate=SR,
                      threshold=CFG["vad_threshold"], min_speech_duration_ms=250,
                      min_silence_duration_ms=100, speech_pad_ms=0)
@@ -114,7 +128,7 @@ def make_candidate(rec, idx, segs, x, dur, is_long, single):
 
     out = dict(rec)
     out.update(
-        audio_id=f"{rec['audio_id']}_s{idx:03d}", source_audio_id=rec["audio_id"],
+        audio_id=f"{rec['audio_id']}_s{idx:03d}", source_audio_id=rec.get("source_audio_id") or rec["audio_id"],
         start_s=round(start, 3), end_s=round(end, 3), segment_duration_s=round(seg_dur, 3),
         vad_segments=[[round(s, 3), round(e, 3)] for s, e in segs],
         speech_duration_s=round(speech, 3), speech_ratio=round(speech / seg_dur, 4) if seg_dur > 0 else 0.0,
@@ -172,9 +186,14 @@ def process_waveform(rec, x, segments=None):
 
 
 def run_task(task):
+    if "init_error" in MODEL:
+        raise RuntimeError(f"Silero VAD 初始化失败：{MODEL['init_error']}")
     res = []
     for r, data, err in iter_task_audio(task):
-        res += [failed(r, "decode_error", err)] if err else process_one(r, data)
+        segments = [failed(r, "decode_error", err)] if err else process_one(r, data)
+        for segment in segments:
+            segment.update(s2_input_audio_id=r["audio_id"], s2_source_count=len(segments))
+        res.extend(segments)
     return res
 
 
@@ -193,7 +212,14 @@ def summarize(rows, cfg):
                "pass_rate": round(v["passed"] / v["candidates"], 4) if v["candidates"] else None,
                "passed_speech_hours": round(v["passed_speech_hours"], 2), "reasons": dict(v["reasons"])}
            for k, v in sorted(by.items())}
+    inputs = Counter(r.get("s2_input_audio_id") or r["source_audio_id"] for r in rows)
+    passed_inputs = {r.get("s2_input_audio_id") or r["source_audio_id"] for r in rows if r["s2_pass"]}
     return {"by_dataset_language": out,
+            "input_recordings": len(inputs),
+            "split_inputs": sum(n > 1 for n in inputs.values()),
+            "inputs_without_passed_candidate": len(inputs) - len(passed_inputs),
+            "passed_without_trusted_text": sum(r["s2_pass"] and (not r.get("reference_text") or not trusted_text(r))
+                                                for r in rows),
             "candidates": sum(v["candidates"] for v in out.values()),
             "passed": sum(v["passed"] for v in out.values()),
             "config": cfg}
@@ -202,7 +228,7 @@ def summarize(rows, cfg):
 def load_input(path, done, limit, per_group):
     recs, seen = [], Counter()
     for r in read_jsonl(path):
-        if not r.get("s1_pass") or r["audio_id"] in done:
+        if not r.get("s1_pass"):
             continue
         key = (r["dataset"], r["language"])
         if per_group and seen[key] >= per_group:
@@ -211,7 +237,7 @@ def load_input(path, done, limit, per_group):
         recs.append(r)
         if limit and len(recs) >= limit:
             break
-    return recs
+    return [r for r in recs if r["audio_id"] not in done]
 
 
 def main():
@@ -244,9 +270,8 @@ def main():
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     res_path = out / "results.jsonl"
-    if args.restart and res_path.exists():
-        res_path.unlink()
-    done = {r["source_audio_id"] for r in read_jsonl(res_path)} if res_path.exists() else set()
+    done = checkpoint(out, args.input, dict(cfg, limit=args.limit, per_group=args.per_group),
+                      args.restart, split=True)
     recs = load_input(args.input, done, args.limit, args.per_group)
     print(f"待处理源音频 {len(recs)} 条（已完成 {len(done)} 条）", flush=True)
 
@@ -259,15 +284,18 @@ def main():
             for res in pool.imap_unordered(run_task, tasks):
                 f.write("".join(dump_line(r) for r in res))
                 f.flush()
-                bar.update(len({r["source_audio_id"] for r in res}))
+                bar.update(len({r["s2_input_audio_id"] for r in res}))
 
     latest = {}
     for r in read_jsonl(res_path):
+        if r["audio_id"] in latest:
+            raise ValueError("S2 检出重复候选 ID")
         latest[r["audio_id"]] = r
     rows = list(latest.values())
     n_pass = write_jsonl(out / "passed.jsonl", (r for r in rows if r["s2_pass"]))
     n_rej = write_jsonl(out / "rejected.jsonl", (r for r in rows if not r["s2_pass"]))
     summary = summarize(rows, cfg)
+    summary["errors"] = sum(bool(r.get("s2_error")) for r in rows)
     summary["elapsed_s_this_run"] = round(time.time() - t0, 1)
     (out / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps(summary["by_dataset_language"], ensure_ascii=False, indent=2))

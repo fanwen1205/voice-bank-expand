@@ -21,12 +21,11 @@ import json
 import os
 import re
 import time
-from collections import Counter
 from pathlib import Path
 
-import pyarrow.parquet as pq
+from pipeline.src.shared.manifest import import_rows, inspect_rows
 
-from pipeline.src.shared.common import DATA, LANG_CODE, WORK, dataset_work_dir, age_to_group, write_jsonl
+from pipeline.src.shared.common import DATA, LANG_CODE, dataset_work_dir, age_to_group, write_jsonl, sha256
 
 DATASETS = ("libritts", "vctk", "genshin", "cml")
 
@@ -161,6 +160,7 @@ def scan_genshin(lang, limit=None):
 
 
 def scan_cml(lang, skipped, limit=None):
+    import pyarrow.parquet as pq
     code = LANG_CODE[lang]
     root = DATA / lang / "CML-TTS"
     seen = set()
@@ -189,7 +189,7 @@ def scan_cml(lang, skipped, limit=None):
                 audio_id=aid, dataset="CML-TTS", language=code,
                 audio_path=str(path), parquet_row=i,
                 reference_text=(cols["text"][i] or "").strip() or None, text_source="dataset",
-                speaker_id=f"cml_{code}_{spk}",
+                speaker_id=f"cml_{code}_{spk}" if spk is not None and str(spk).strip() else None,
                 session_id=f"cml_{code}_{spk}_{book}" if book else None,
                 session_source="dataset_book" if book else None,
                 extra={"split": split, "inner_name": cols["path"][i],
@@ -208,7 +208,39 @@ def main():
     ap.add_argument("--subset", action="append", help="仅扫描指定LibriTTS子集，可重复；须显式指定独立--out")
     ap.add_argument("--limit", type=int, default=None, help="每个数据集/语种最多取前N条")
     ap.add_argument("--out", default=None, help="仅单数据集/单语种时可自定义输出目录")
+    ap.add_argument("--source", type=Path, help="自有 CSV / TSV / JSONL，每行至少有 audio_path")
+    ap.add_argument("--dataset-name", help="自有数据集的名称")
+    ap.add_argument("--audio-root", type=Path, help="相对音频路径基准，默认与源清单同目录")
     args = ap.parse_args()
+    if args.source:
+        if not args.language or not args.dataset_name or not args.out:
+            ap.error("--source 需要 --language、--dataset-name 和 --out")
+        if args.limit or args.subset or args.libritts_root:
+            ap.error("通用导入不支持内置数据集的筛选参数")
+        out = Path(args.out)
+        manifest = out / "manifest.jsonl"
+        if manifest.exists() or (out.parent / "s1_basic/results.jsonl").exists():
+            ap.error("目标已有清单或筛选结果，请使用全新批次目录")
+        def records_from_file():
+            for row in import_rows(args.source, args.language, args.dataset_name, args.audio_root):
+                yield base_record(**row)
+        from pipeline.src.shared.common import read_jsonl, store_json
+        temp = out / "import.pending.jsonl"
+        try:
+            n = write_jsonl(temp, records_from_file())
+            if not n:
+                ap.error("清单没有记录")
+            summary = inspect_rows(read_jsonl(temp), language=args.language, dataset=args.dataset_name)
+            summary["manifest_sha256"] = sha256(temp)
+            temp.replace(manifest)
+            store_json(out / "summary.json", summary)
+        finally:
+            temp.unlink(missing_ok=True)
+            temp.with_suffix(".jsonl.tmp").unlink(missing_ok=True)
+        print(json.dumps(summary, ensure_ascii=False))
+        return
+    if args.dataset_name or args.audio_root:
+        ap.error("--dataset-name 和 --audio-root 仅配合 --source 使用")
     wanted = set(args.datasets.split(","))
     if not wanted or wanted - set(DATASETS):
         ap.error(f"datasets只能选 {DATASETS}")
@@ -245,6 +277,8 @@ def main():
         else:
             records = scan_cml(language_name, skipped, args.limit)
         out = Path(args.out) if args.out else dataset_work_dir(dataset, language) / "s0_manifest"
+        if (out / "manifest.jsonl").exists() or (out.parent / "s1_basic/results.jsonl").exists():
+            ap.error(f"{out} 已有清单或结果，请指定独立批次")
         t0 = time.time()
         def checked_rows():
             for record in records:
@@ -253,12 +287,14 @@ def main():
                 ids.add(record["audio_id"])
                 yield record
         n = write_jsonl(out / "manifest.jsonl", checked_rows())
-        summary = dict(total=n, by_dataset_language={f"{dataset}|{language}": n},
+        summary = dict(total=n, manifest_sha256=sha256(out / "manifest.jsonl"), by_dataset_language={f"{dataset}|{language}": n},
                        skipped_files=skipped,
                        args=dict(vars(args), datasets=selector, language=language, out=str(out)),
                        elapsed_s=round(time.time()-t0, 1))
         (out / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
         print(json.dumps(summary, ensure_ascii=False, indent=2))
+        if skipped or n == 0:
+            ap.error(f"{dataset} 清单不完整，读取 {n} 条，跳过 {len(skipped)} 个文件。请核查 summary.json")
 
 
 if __name__ == "__main__":

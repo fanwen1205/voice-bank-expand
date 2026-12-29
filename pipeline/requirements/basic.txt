@@ -1,0 +1,8 @@
+# Runner, S0–S2, S4 CPU, S8 en/es, S9, REF, MiniMax client, gate and export.
+# Use a compatible torch / torchaudio pair for the intended platform.
+-r offline.txt
+torch
+torchaudio
+silero-vad
+onnxruntime>=1.16
+phonemizer>=3

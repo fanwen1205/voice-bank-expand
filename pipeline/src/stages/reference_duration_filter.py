@@ -16,7 +16,7 @@ from pipeline.src.stages.s4_dnsmos import sha256
 def filter_references(stage,out,min_seconds=None,max_seconds=None):
     stage,out=Path(stage).resolve(),Path(out).resolve()
     if out==stage or stage.is_relative_to(out):raise ValueError('时长筛选须使用独立目录')
-    plan=json.loads((stage/'plan.json').read_text())
+    plan=json.loads((stage/'plan.json').read_text(encoding='utf-8'))
     policy=plan['config']
     min_seconds=policy.get('min_reference_duration_s',60.) if min_seconds is None else min_seconds
     max_seconds=policy.get('max_reference_duration_s') if max_seconds is None else max_seconds
@@ -27,7 +27,6 @@ def filter_references(stage,out,min_seconds=None,max_seconds=None):
     evaluated={r['voice_id']:r for r in read_jsonl(evaluations)} if evaluations.exists() else {}
     rows=[];source_rows=[]
     for v in plan['voices']:
-        if evaluations.exists() and v['voice_id'] not in evaluated:raise ValueError('已有评测文件但缺少音色记录')
         with wave.open(v['reference_audio_path'],'rb') as w:
             duration=w.getnframes()/w.getframerate()
             if (w.getframerate(),w.getnchannels(),w.getsampwidth())!=(24000,1,2):
@@ -45,8 +44,8 @@ def filter_references(stage,out,min_seconds=None,max_seconds=None):
                          min_reference_duration_s=min_seconds,duration_pass=passed,
                          status='retained' if passed else 'rejected_long_reference' if long else 'rejected_short_reference',
                          reasons=reasons,
-                         evaluation=evaluated.get(v['voice_id']),voice_verdict=None))
-        if passed:source_rows.extend(v['source_records'])
+                         evaluation=None if policy.get('backend')=='minimax' else evaluated.get(v['voice_id']),voice_verdict=None))
+        if passed:source_rows.extend(r for r in v['source_records'] if r['audio_id'] in v['source_audio_ids'])
     if len(rows)!=len({r['voice_id'] for r in rows}):raise ValueError('重复音色ID')
     kept=[r for r in rows if r['duration_pass']];removed=[r for r in rows if not r['duration_pass']]
     ids={r['voice_id'] for r in kept}
@@ -65,10 +64,9 @@ def filter_references(stage,out,min_seconds=None,max_seconds=None):
     config=dict(source_stage=str(stage),plan_sha256=sha256(stage/'plan.json'),
                 evaluations_sha256=sha256(evaluations) if evaluations.exists() else None,min_reference_duration_s=min_seconds,
                 metric='assembled WAV sample count / sample rate, including existing inter-clip gaps',
-                user_instruction='不足最后组合的时候不足1分钟的先当作淘汰',
+                passed_sha256=sha256(out/'passed.jsonl'),
                 wer_voice_verdict='report_only; no additional WER rejection')
-    if max_seconds is not None:
-        config['max_reference_duration_s']=max_seconds
+    config['max_reference_duration_s']=max_seconds
     summary=dict(updated_at=datetime.now(ZoneInfo('Asia/Shanghai')).isoformat(timespec='seconds'),
                  total=len(rows),passed=len(kept),rejected=len(removed),pass_rate=len(kept)/len(rows) if rows else None,
                  unit='voice_group',retained_source_candidates=len(source_rows),
@@ -79,13 +77,13 @@ def filter_references(stage,out,min_seconds=None,max_seconds=None):
     if max_seconds is not None:
         summary.update(max_seconds=max_seconds,
                        rejection_counts=dict(Counter(r['reasons'][0] for r in removed)))
-    (out/'run_config.json').write_text(json.dumps(config,ensure_ascii=False,indent=2)+'\n')
-    (out/'summary.json').write_text(json.dumps(summary,ensure_ascii=False,indent=2)+'\n')
+    (out/'run_config.json').write_text(json.dumps(config,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
+    (out/'summary.json').write_text(json.dumps(summary,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
     audit=dict(checks=dict(all_reference_hashes_match_plan=True,unique_voice_ids=True,
                           partition_complete=len(rows)==len(kept)+len(removed),
                           no_source_audio_or_evaluations_modified=True),
                sha256={str(p.resolve()):sha256(p) for p in sorted(out.iterdir()) if p.is_file() and p.name!='verification.json'})
-    (out/'verification.json').write_text(json.dumps(audit,ensure_ascii=False,indent=2)+'\n')
+    (out/'verification.json').write_text(json.dumps(audit,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
     return summary
 
 

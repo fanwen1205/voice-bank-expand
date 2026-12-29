@@ -1,0 +1,9 @@
+# Python 3.11. Tests only. No GPU libraries, API key or speech weights.
+numpy>=1.24
+PyYAML>=6
+tqdm>=4.66
+pyarrow>=14
+requests>=2.31
+jiwer>=3
+rapidfuzz>=3
+tzdata

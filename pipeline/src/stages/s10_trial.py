@@ -19,7 +19,7 @@ from pipeline.src.shared.common import ROOT,DEFAULT_RUN,read_jsonl,write_jsonl
 from pipeline.src.stages.s10_calibrate_threshold import PAIR_FIELDS,PROTOCOL_ID,create_report
 from pipeline.src.stages.s10_speaker_consistency import (
     WeSpeakerEmbedder,validate_record,extract_record,minimum_cross_cosine,
-    compare_and_classify,consistency_group,file_hash)
+    compare_and_classify,file_hash)
 
 
 def stable_key(value):
@@ -31,26 +31,38 @@ def negative_pairs(records,speaker_ids,limit):
     groups=defaultdict(list)
     for r in records:
         if r['speaker_id'] in speaker_ids:groups[r['speaker_id']].append(r['audio_id'])
-    buckets=[]
-    for a,b in itertools.combinations(sorted(groups,key=stable_key),2):
-        left=sorted(groups[a],key=stable_key);right=sorted(groups[b],key=stable_key)
-        buckets.append(list(itertools.product(left,right)))
-    selected=[]
-    for depth in range(max((len(b) for b in buckets),default=0)):
-        for bucket in buckets:
-            if depth<len(bucket):selected.append(bucket[depth])
-            if len(selected)==limit:return selected
+    if limit < 1:
+        return []
+    groups = {key: sorted(ids, key=stable_key) for key, ids in groups.items()}
+    # The first pass consumes one pair per speaker combination. No other
+    # combinations can be reached after the limit, so avoid the full product.
+    buckets = list(itertools.islice(itertools.combinations(sorted(groups, key=stable_key), 2), limit))
+    selected = []
+    depth = 0
+    while buckets:
+        pending = []
+        for a, b in buckets:
+            left, right = groups[a], groups[b]
+            i, j = divmod(depth, len(right))
+            selected.append((left[i], right[j]))
+            if len(selected) == limit:
+                return selected
+            if depth + 1 < len(left) * len(right):
+                pending.append((a, b))
+        buckets = pending
+        depth += 1
     return selected
 
 
-def write_scores(path,pairs,by,vectors,model_hash,official_hash):
+def write_scores(path,pairs,by,vectors,model_hash,official_hash, *, source="LibriTTS official SPEAKERS.txt"):
     scores=[]
     with path.open('w',encoding='utf-8',newline='') as f:
         writer=csv.DictWriter(f,fieldnames=PAIR_FIELDS);writer.writeheader()
         for a,b in tqdm(pairs,desc=path.stem,unit='对'):
-            assert by[a]['speaker_id']!=by[b]['speaker_id']
+            if by[a]['speaker_id'] == by[b]['speaker_id']:
+                raise ValueError("异人分数不能由同一说话人生成")
             score=minimum_cross_cosine(vectors[a],vectors[b]);scores.append(score)
-            provenance=(f'LibriTTS official SPEAKERS.txt sha256={official_hash};'
+            provenance=(f'{source} sha256={official_hash};'
                         f"different speaker_id: {by[a]['speaker_id']} vs {by[b]['speaker_id']}")
             writer.writerow(dict(audio_id_a=a,audio_id_b=b,confirmed_different=True,
                                  verification_source=provenance,raw_cosine=score,
@@ -69,7 +81,7 @@ def main():
     ap.add_argument('--input',default=str(DEFAULT_RUN/'s9_text_dedup/passed.jsonl'))
     ap.add_argument('--out',default=str(DEFAULT_RUN/'s10_consistency_trial'))
     ap.add_argument('--model',default=str(ROOT/'model/wespeaker_simamresnet100_ft'))
-    ap.add_argument('--speakers',default=str(ROOT.parent/'f5tts/datasets/LibriTTS/SPEAKERS.txt'))
+    ap.add_argument('--speakers',default=str(ROOT/'data/english/LibriTTS/SPEAKERS.txt'))
     ap.add_argument('--device',default='cuda:0')
     ap.add_argument('--negative-pairs',type=int,default=20000)
     args=ap.parse_args()

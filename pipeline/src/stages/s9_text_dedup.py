@@ -17,6 +17,8 @@ try:
 except ImportError:
     native_edit_distance = None
 
+from pipeline.src.shared.eligibility import accepted, eligible
+from pipeline.src.shared.manifest import present, speaker_key
 from pipeline.src.shared.common import DEFAULT_RUN, read_jsonl, write_jsonl
 from pipeline.src.shared.common import stage_output
 from pipeline.src.stages.s4_dnsmos import sha256
@@ -29,7 +31,7 @@ def validate_record(rec, diagnostic=False):
     if diagnostic:
         if rec.get('s8_rate_pass') is not True or not isinstance(rec.get('s8_pass'),bool):
             raise ValueError(f"{rec['audio_id']}: 诊断也须通过 S8 语速单项并保留真实 s8_pass")
-    elif rec.get('s8_pass') is not True:
+    elif not accepted(rec, 8):
         raise ValueError(f"{rec['audio_id']}: 正式 S9 只接受 S1~S8 全通过候选")
     if rec['language'] not in LANGUAGES:
         raise ValueError(f"{rec['audio_id']}: 未配置此语言的文本规范化")
@@ -43,13 +45,17 @@ def validate_record(rec, diagnostic=False):
             raise ValueError(f"{rec['audio_id']}: 缺少有效质量指标 {field}")
 
 
-def speaker_scope(rec):
-    for field in ('speaker_group_id','speaker_id'):
-        value=rec.get(field)
-        if value is not None and str(value).strip().lower() not in ('','unknown','none','null'):
-            return rec['language'],field,str(value)
-    # S5 local_speaker_id 仅在当前候选内有效，不能跨文件或跨候选合并 SPEAKER_00。
-    return rec['language'],'candidate_local',rec['audio_id']+':'+str(rec.get('local_speaker_id') or 'unknown')
+def speaker_scope(rec, group_by="auto"):
+    key = speaker_key(rec)
+    # Source/cluster has no verified identity until S10. Defer dedup to its verified groups.
+    if key and group_by not in ("source", "cluster"):
+        field, value = key
+        if group_by == "session":
+            if rec.get("session_source") in (None, "file_inferred") or not present(rec.get("session_id")):
+                raise ValueError("session 需要明确的 session_id 和 session_source")
+            value = json.dumps([value, rec["session_id"]], ensure_ascii=False)
+        return rec["language"], field, value
+    return rec["language"], "candidate_local", rec["audio_id"]
 
 
 def quality_key(rec):
@@ -74,7 +80,7 @@ def similarity(a,b):
     return 1.-edit_distance(a,b)/max(len(a),len(b)) if a or b else 1.
 
 
-def select_representatives(rows, threshold, min_near_units, *, text_field, order_key, anchors=()):
+def select_representatives(rows, threshold, min_near_units, *, text_field, order_key, anchors=(), group_by='auto'):
     """Compare within speaker/language groups, independent of upstream stage policy."""
     seen=set();texts={};units={};groups={}
     anchor_ids={r['audio_id'] for r in anchors}
@@ -86,10 +92,10 @@ def select_representatives(rows, threshold, min_near_units, *, text_field, order
         texts[aid]=normalize(rec[text_field],metric)
         units[aid]=texts[aid].split() if metric=='wer' else list(texts[aid])
     for rec in anchors:
-        groups.setdefault(speaker_scope(rec),[]).append(rec)
+        groups.setdefault(speaker_scope(rec, group_by),[]).append(rec)
     decisions={}
     for rec in sorted(rows,key=order_key):
-        aid=rec['audio_id'];group=speaker_scope(rec)
+        aid=rec['audio_id'];group=speaker_scope(rec, group_by)
         keepers=groups.setdefault(group,[])
         matches=[]
         for keeper in keepers:
@@ -122,12 +128,12 @@ def select_representatives(rows, threshold, min_near_units, *, text_field, order
     return [decisions[r['audio_id']] for r in rows]
 
 
-def deduplicate(rows, threshold=.90, min_near_units=10, diagnostic=False):
+def deduplicate(rows, threshold=.90, min_near_units=10, diagnostic=False, group_by='auto'):
     for rec in rows:
         validate_record(rec,diagnostic)
-    decisions=select_representatives(rows,threshold,min_near_units,text_field='s6_asr_text',order_key=quality_key)
+    decisions=select_representatives(rows,threshold,min_near_units,text_field='s6_asr_text',order_key=quality_key,group_by=group_by)
     for rec in decisions:
-        upstream=all(rec.get(f's{i}_pass') is True for i in range(1,9))
+        upstream=eligible(rec, 8)
         rec.update(s9_mode='diagnostic' if diagnostic else 'pipeline',s9_upstream_pass=upstream,
                    s9_pass=rec['s9_unique'] and upstream and not diagnostic)
         if diagnostic:
@@ -142,6 +148,7 @@ def main():
     ap.add_argument('--out',default=None)
     ap.add_argument('--similarity-threshold',type=float,default=.90)
     ap.add_argument('--min-near-units',type=int,default=10)
+    ap.add_argument('--group-by', choices=('auto','source','cluster','session','speaker'),default='auto')
     ap.add_argument('--diagnostic',action='store_true')
     args=ap.parse_args()
     try:
@@ -157,11 +164,11 @@ def main():
     config=out/'run_config.json'
     if config.exists() and json.loads(config.read_text()).get('diagnostic')!=args.diagnostic:
         ap.error('正式与诊断模式须使用不同目录')
-    rows=deduplicate(list(read_jsonl(inp)),args.similarity_threshold,args.min_near_units,args.diagnostic)
+    rows=deduplicate(list(read_jsonl(inp)),args.similarity_threshold,args.min_near_units,args.diagnostic,args.group_by)
     cfg=dict(input=str(inp),input_sha256=sha256(inp),diagnostic=args.diagnostic,
              similarity_threshold=args.similarity_threshold,min_near_units=args.min_near_units,
              similarity='1 - levenshtein_distance / max_unit_length',
-             grouping='language + speaker_group_id, else speaker_id, else candidate_local',
+             grouping=args.group_by,
              quality_order=['s4_ovrl desc','s4_sig desc','s4_bak desc','s6_error_rate asc','audio_id asc'],
              selection='quality_sorted_greedy_against_retained_representatives',phonetic_coverage=False)
     publish(out, rows, cfg)
@@ -186,7 +193,7 @@ def publish(out, rows, cfg):
                  passed=sum(r['s9_pass'] for r in rows),
                  rejected=sum(not r['s9_pass'] and r['s9_mode']=='pipeline' for r in rows),
                  diagnostic_count=sum(r['s9_mode']=='diagnostic' for r in rows),
-                 speaker_language_groups=len({speaker_scope(r) for r in rows}),
+                 speaker_language_groups=len({speaker_scope(r, cfg.get('grouping')) for r in rows}),
                  reasons=dict(Counter(reason for r in rows for reason in r['s9_reasons'])),config=cfg)
     config.write_text(json.dumps(cfg,ensure_ascii=False,indent=2),encoding='utf-8')
     (out/'summary.json').write_text(json.dumps(summary,ensure_ascii=False,indent=2),encoding='utf-8')

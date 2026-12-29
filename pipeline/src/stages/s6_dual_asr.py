@@ -16,6 +16,7 @@ from pathlib import Path
 import numpy as np
 from tqdm import tqdm
 
+from pipeline.src.shared.checkpoints import model_files, retry_errors
 from pipeline.src.shared.common import (
     DEFAULT_RUN, ROOT, build_tasks, dump_line, iter_task_audio, read_jsonl, sha256, stage_output, write_jsonl,
 )
@@ -33,7 +34,7 @@ def compare_dual(rec, qwen_text, whisper_text, max_error_rate):
     lang = rec["language"]
     if lang not in s6_asr.LANGUAGES:
         return dict(
-            s6_asr.failed(rec, f"unsupported_language:{lang}"),
+            s6_asr.failed(rec, f"unsupported_language:{lang}", review=True),
             s6_mode="dual_asr",
             s6_qwen_text=qwen_text,
             s6_whisper_text=whisper_text,
@@ -51,7 +52,7 @@ def compare_dual(rec, qwen_text, whisper_text, max_error_rate):
             s6_pass=False,
             s6_status="rejected",
             s6_reasons=[reason],
-            s6_error=None,
+            s6_error=None, s6_review_required=False,
             s6_metric=metric,
             s6_error_rate=None,
             s6_reference_units=max(q_units, w_units),
@@ -75,6 +76,7 @@ def compare_dual(rec, qwen_text, whisper_text, max_error_rate):
         result,
         reference_text=rec.get("reference_text"),
         s6_mode="dual_asr",
+        s6_status="passed" if result["s6_pass"] else "rejected",
         s6_asr_text=qwen_text,
         s6_asr_language=lang_name,
         s6_qwen_text=qwen_text,
@@ -114,11 +116,18 @@ class WhisperASR:
 def run_batch(records, waveforms, qwen, whisper, max_error_rate):
     langs = [s6_asr.LANGUAGES[r["language"]][0] for r in records]
     qwen_out = qwen.transcribe_batch(waveforms, langs)
+    if len(qwen_out) != len(records):
+        raise ValueError("双识别批量返回数量不符")
     results = []
     for rec, wave, (q_text, _) in zip(records, waveforms, qwen_out):
         w_text = whisper(wave, rec["language"])
         results.append(compare_dual(rec, q_text.strip(), w_text.strip(), max_error_rate))
     return results
+
+
+def failure(rec, reason, exc):
+    detail = str(exc) or type(exc).__name__
+    return dict(s6_asr.failed(rec, reason, detail), s6_mode="dual_asr", s6_status="error")
 
 
 def main():
@@ -135,6 +144,8 @@ def main():
     ap.add_argument("--restart", action="store_true")
     args = ap.parse_args()
 
+    if not 0 <= args.max_error_rate <= 1 or min(args.batch_size, args.max_new_tokens) < 1:
+        ap.error("错误率须在 [0, 1]，批量与 token 上限须为正数")
     out = Path(stage_output(args.input, args.out, "s6_asr")).resolve()
     inp = Path(args.input).resolve()
     if inp in [out / n for n in ("results.jsonl", "passed.jsonl", "rejected.jsonl", "errors.jsonl")]:
@@ -143,11 +154,12 @@ def main():
 
     rows = s6_asr.load_input(inp, args.limit)
     cfg = dict(
-        input=str(inp),
+        schema_version=3, input=str(inp),
         input_sha256=sha256(inp),
         mode="dual_asr",
         qwen_model=str(Path(args.qwen_model).resolve()),
         whisper_model=str(Path(args.whisper_model).resolve()),
+        qwen_files=model_files(args.qwen_model), whisper_files=model_files(args.whisper_model),
         device=args.device,
         max_error_rate=args.max_error_rate,
         max_new_tokens=args.max_new_tokens,
@@ -166,6 +178,7 @@ def main():
         ckpt.write_text("", encoding="utf-8")
         cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
+    retry_errors(ckpt, done, "s6")
     pending = [r for r in rows if r["audio_id"] not in done]
     started = time.perf_counter()
     if pending:
@@ -188,7 +201,7 @@ def main():
                             w_text = whisper(w, r["language"])
                             batch_res.append(compare_dual(r, q_text.strip(), w_text.strip(), args.max_error_rate))
                         except Exception as exc:  # noqa: BLE001
-                            batch_res.append(dict(s6_asr.failed(r, f"dual_asr_error:{exc}"[:300]), s6_mode="dual_asr"))
+                            batch_res.append(failure(r, "dual_asr_error", exc))
                 for res in batch_res:
                     done[res["audio_id"]] = res
                     sink.write(dump_line(res))
@@ -199,15 +212,12 @@ def main():
 
             for task in build_tasks(pending, max(16, args.batch_size * 2)):
                 for rec, blob, err in iter_task_audio(task):
-                    if err:
-                        res = dict(s6_asr.failed(rec, f"decode_error:{err}"), s6_mode="dual_asr")
-                        done[rec["audio_id"]] = res
-                        sink.write(dump_line(res))
-                        bar.update(1)
-                        continue
-                    wave, dec_err = crop_candidate(rec, blob, sr=16000)
-                    if dec_err or wave is None or not len(wave):
-                        res = dict(s6_asr.failed(rec, f"crop_error:{dec_err or 'empty'}"), s6_mode="dual_asr")
+                    try:
+                        if err:
+                            raise ValueError(err)
+                        wave = crop_candidate(rec, blob)
+                    except (OSError, ValueError) as exc:
+                        res = failure(rec, "decode_error", exc)
                         done[rec["audio_id"]] = res
                         sink.write(dump_line(res))
                         bar.update(1)
@@ -219,10 +229,8 @@ def main():
             flush()
 
     ordered = [done[r["audio_id"]] for r in rows]
+    counts = s6_asr.publish_decisions(out, ordered)
     write_jsonl(out / "results.jsonl", ordered)
-    write_jsonl(out / "passed.jsonl", (r for r in ordered if r.get("s6_pass") is True))
-    write_jsonl(out / "rejected.jsonl", (r for r in ordered if r.get("s6_status") == "rejected"))
-    write_jsonl(out / "errors.jsonl", (r for r in ordered if r.get("s6_error")))
 
     with (out / "scores.csv").open("w", encoding="utf-8", newline="") as f:
         fields = ["audio_id", "language", "s6_metric", "s6_pass", "s6_error_rate",
@@ -235,10 +243,7 @@ def main():
     reasons = Counter(reason for r in ordered for reason in (r.get("s6_reasons") or []))
     summary = dict(
         mode="dual_asr",
-        total=len(ordered),
-        passed=sum(r.get("s6_pass") is True for r in ordered),
-        rejected=sum(r.get("s6_status") == "rejected" for r in ordered),
-        errors=sum(bool(r.get("s6_error")) for r in ordered),
+        **counts,
         pass_rate=(sum(r.get("s6_pass") is True for r in ordered) / len(ordered)) if ordered else 0.0,
         reasons=dict(reasons),
         elapsed_seconds=round(time.perf_counter() - started, 3),

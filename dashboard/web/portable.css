@@ -1,0 +1,36 @@
+:root{color-scheme:light;--ink:#172b31;--sub:#51666c;--edge:#d6e0de;--accent:#006c59}
+*{box-sizing:border-box}
+body{margin:0;background:#f4f7f6;color:var(--ink);font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif}
+header{background:#112f34;color:#fff}
+.head,main{width:min(1100px,92%);margin:auto}
+.head,nav,summary,.row{display:flex;align-items:center;justify-content:space-between;gap:16px}
+.head{padding:26px 0}.brand{display:flex;align-items:center;gap:14px;font-size:18px;font-weight:650}
+svg{color:#6ee0b9}.muted,small{color:var(--sub);font-size:13px}
+header small{color:#b9d6d4}main{padding:36px 0 56px}
+nav{flex-wrap:wrap;margin-bottom:20px}h1,h2,p{margin:0}
+h1{font-size:26px}h2{font-size:20px;margin-bottom:8px}
+.controls{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+select,button{font:inherit;color:inherit;background:white;border:1px solid #bfcfcc;border-radius:7px;padding:7px 12px}
+button{cursor:pointer;background:var(--accent);border-color:var(--accent);color:white}
+button:hover{background:#065646}button:disabled{opacity:.6}
+:focus-visible{outline:3px solid #de9814;outline-offset:3px}
+#notice{color:#93452d;margin:6px 0}#foot{margin-top:24px}
+details,.blank{background:white;border:1px solid var(--edge);border-radius:12px;margin-top:14px;overflow:hidden}
+.blank{padding:44px 28px;text-align:center}
+code{font:14px/1.7 ui-monospace,monospace;overflow-wrap:anywhere;background:#eaf2f1;padding:2px 5px;border-radius:4px}
+summary{cursor:pointer;padding:20px;list-style:none}
+summary::-webkit-details-marker{display:none}
+summary:after{content:"＋";font-size:20px;color:var(--sub)}
+details[open] summary:after{content:"−"}
+.label{flex:1;min-width:0;overflow-wrap:anywhere}
+.label strong{display:block;font-size:17px}
+.state{color:var(--accent);background:#e3f5ee;font-weight:600;border-radius:6px;padding:4px 10px;font-size:13px}
+.failed{color:#973815;background:#fff0e8}.running{color:#205589;background:#e7f1fe}
+.ready{color:#4a6064;background:#edf2f3}
+.row{padding:9px 20px;border-top:1px solid #edf1f0}
+.row span:first-child{font-size:14px}
+.row span:last-child{color:var(--sub);text-align:right;font-variant-numeric:tabular-nums}
+.row b{display:inline-block;min-width:48px;color:var(--accent);font-size:12px}
+@media(max-width:650px){.head,summary,.row{gap:8px}.head{flex-wrap:wrap;padding:16px 0}
+main{padding-top:22px}.label{flex:1 1 100%}summary{padding:14px;flex-wrap:wrap}.row{padding:10px 14px;display:grid}
+.row span:last-child{text-align:left}.blank{padding:25px 12px}h1{font-size:22px}}

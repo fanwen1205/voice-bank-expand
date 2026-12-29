@@ -1,7 +1,7 @@
 """Export verified S12 reference WAVs, ordered transcripts and a UTF-8 catalog per dataset."""
 import argparse
 import csv
-import fcntl
+from pipeline.src.shared.locking import directory_lock
 import hashlib
 import json
 import math
@@ -15,7 +15,7 @@ import wave
 from collections import defaultdict
 from pathlib import Path
 
-from pipeline.src.stages.final_asr_gate import resolve_policy
+from pipeline.src.stages.final_asr_gate import managed_batch, resolve_policy
 from pipeline.src.shared.common import LANG_CODE, ROOT, WORK, local_project_path, read_jsonl, sha256
 from pipeline.src.shared.voice_ids import PUBLIC_ID, PREVIOUS_ID, canonical_id, prefix_for
 from pipeline.src.stages.s12_age_gender import PERCEIVED_AGE_BANDS, by_voice, final_references
@@ -200,6 +200,11 @@ class Names:
             available = [f"{first} {a} {b}" for first in firsts for a in lasts for b in lasts
                          if a != b and nickname_key(f"{first} {a} {b}") not in self.nicknames]
         if not available:
+            # Large new corpora can exhaust the base list. Keep the first free suffix.
+            for suffix in range(2, len(self.nicknames) + 3):
+                candidate = f"{candidates[0]} {suffix}"
+                if nickname_key(candidate) not in self.nicknames:
+                    return candidate
             raise ValueError(f"{lang} 的本地化唯一昵称已经分配完毕")
         return secrets.choice(available)
 
@@ -218,7 +223,10 @@ def transcript(reference, plan):
     if not details or details["reference_sha256"] != reference["reference_sha256"]:
         raise ValueError(f"{reference['voice_id']} 缺少同版本参考片段清单")
     segments = sorted(details["selected_segments"], key=lambda s: s["reference_start_s"])
-    originals = {s["audio_id"]: s["reference_text"] for s in details.get("source_records", [])}
+    originals = {s["audio_id"]: (s.get("s6_asr_text") if s.get("s6_mode") == "dual_asr"
+                                  or s.get("reference_text_reliable") is False else
+                                  s.get("reference_text") or s.get("s6_asr_text"))
+                 for s in details.get("source_records", [])}
     end = 0
     lines = []
     for segment in segments:
@@ -237,6 +245,12 @@ def transcript(reference, plan):
 
 
 def evaluation_dir(batch):
+    cfg = managed_batch(batch)
+    if cfg is not None:
+        directory = cfg["stages"]["s11"]["directory"]
+        if directory not in ("s11_clone_minimax", "s11_clone"):
+            raise ValueError("不支持的 S11 目录")
+        return batch / directory
     stage = batch / "s11_clone"
     if batch in {WORK / "japanese" / name / "screening_runs" / version for name,version in (
             ("JVS","reading"), ("JVS","reading-ovrl34"), ("YODAS3","spk080"), ("3GHWT0KE(清洗后6000h)","voice-selection"),
@@ -292,6 +306,8 @@ def evaluation_dir(batch):
         policy, _ = resolve_policy("ja", stage)
         if policy is None or policy["metric"] != "cer":
             raise ValueError(f"{batch} 的正式交付需要已配置的整音色 CER 门槛")
+    if not stage.exists() and (batch / "s11_clone_minimax" / "summary.json").exists():
+        return batch / "s11_clone_minimax"
     return stage
 
 
@@ -451,12 +467,8 @@ def export(batches, output, verify_only=False):
     if not verify_only:
         output.mkdir(parents=True, exist_ok=True)
     # One workspace lock covers allocations, even when two commands select different output roots.
-    global_lock = os.open(WORK, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        fcntl.flock(global_lock, fcntl.LOCK_SH if verify_only else fcntl.LOCK_EX)
+    with directory_lock(WORK, shared=verify_only):
         export_locked(groups, batches, output, verify_only)
-    finally:
-        os.close(global_lock)
 
 
 def export_locked(groups, batches, output, verify_only):

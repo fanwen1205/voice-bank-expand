@@ -1,0 +1,11 @@
+# S6 reference or dual, S7, S11 score. Keep separate from Omni.
+torch
+torchaudio
+qwen-asr
+transformers
+accelerate
+faster-whisper
+jiwer>=3
+pyarrow>=14
+numpy
+tqdm>=4.66

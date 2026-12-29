@@ -16,6 +16,7 @@ from pathlib import Path
 import numpy as np
 from tqdm import tqdm
 
+from pipeline.src.shared.checkpoints import retry_errors
 from pipeline.src.shared.common import ROOT, DEFAULT_RUN, build_tasks, dump_line, ffmpeg_decode, iter_task_audio, read_jsonl, write_jsonl
 from pipeline.src.shared.common import DEFAULT_BOUNDARY_MARGIN_S, stage_output
 from pipeline.src.stages.s4_dnsmos import sha256
@@ -242,8 +243,11 @@ def process_one(rec, data, model, cfg):
     try:
         words=model(waveform,rec['s6_asr_text'],LANGUAGES[rec['language']][0])
         return evaluate(rec,words,duration,cfg['min_margin_s'])
+    except (RuntimeError, ImportError, OSError):
+        # A missing dependency, invalid weights or CUDA failure is not an audio rejection.
+        raise
     except Exception as exc:
-        return failed(rec,'alignment_error',exc)
+        return failed(rec,'alignment_error',exc,review=True)
 
 
 def summarize(rows,cfg):
@@ -283,6 +287,9 @@ def main():
     if inp in [out/n for n in ('results.jsonl','passed.jsonl','rejected.jsonl','review.jsonl')]:
         ap.error('输出不能覆盖输入')
     recs=load_input(inp,args.limit)
+    unsupported = {r["language"] for r in recs} - SUPPORTED
+    if unsupported:
+        ap.error(f"当前对齐器不支持 {sorted(unsupported)}，请明确配置 S7 策略")
     cfg=dict(input=str(inp),input_sha256=sha256(inp),model=str(model_path),device=args.device,
              min_margin_s=args.min_margin,limit=args.limit,boundary_policy='vad_word_union',
              force_alignment=args.force_alignment,
@@ -301,6 +308,7 @@ def main():
         for r in read_jsonl(res):
             validate_record(r);latest[r['audio_id']]=r
         if set(latest)-{r['audio_id'] for r in recs}: ap.error('断点结果不属于本次输入')
+    retry_errors(res, latest, "s7")
     pending=[r for r in recs if r['audio_id'] not in latest]
     print(f'S1~S6 全通过 {len(recs)} 条；已完成 {len(latest)}，待处理 {len(pending)}',flush=True)
     t0=time.time()
@@ -324,7 +332,9 @@ def main():
     with (out/'boundaries.csv').open('w',encoding='utf-8',newline='') as f:
         writer=csv.DictWriter(f,fieldnames=fields,extrasaction='ignore');writer.writeheader()
         for r in rows: writer.writerow(dict(r,s7_reasons=';'.join(r['s7_reasons'])))
-    summary=summarize(rows,cfg);summary['inference_device_this_run']=model.device
+    summary=summarize(rows,cfg)
+    summary["errors"] = sum(bool(r.get("s7_error")) for r in rows)
+    summary['inference_device_this_run']=model.device
     if args.accept_boundary_failures:
         summary['boundary_check_passed']=sum(r['s7_boundary_check_pass'] for r in rows)
         summary['boundary_check_failed']=sum(not r['s7_boundary_check_pass'] for r in rows)

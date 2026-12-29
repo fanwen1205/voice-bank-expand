@@ -1,0 +1,3 @@
+audio_path,audio_id,source_audio_id,speaker_id,speaker_scope,reference_text,text_source
+clips/alice-001.wav,clip-001,recording-001,alice,global,The first example is a complete sentence.,manual
+clips/alice-002.wav,clip-002,recording-001,alice,global,Please replace these rows with your own recordings.,manual

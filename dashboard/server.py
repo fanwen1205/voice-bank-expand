@@ -330,6 +330,14 @@ class Handler(BaseHTTPRequestHandler):
         path=unquote(request.path)
         self.private_audio=False
         try:
+            if get_snapshot().get('portable'):
+                if path in ('/', '/index.html'):
+                    return self.send((WEB / 'portable.html').read_bytes(), 'text/html; charset=utf-8')
+                if path in ('/portable.js', '/portable.css'):
+                    mime = 'text/javascript' if path.endswith('.js') else 'text/css'
+                    return self.send((WEB / path[1:]).read_bytes(), mime + '; charset=utf-8')
+                if path != '/api/snapshot':
+                    return self.send('{}', status=404)
             if path in ('/','/index.html','/app.js','/style.css','/noto-sans-sc.ttf','/FONT_LICENSE.txt'):
                 file='index.html' if path=='/' else path[1:]
                 return self.send((WEB/file).read_bytes(),(mimetypes.guess_type(file)[0] or 'application/octet-stream')+('; charset=utf-8' if file.endswith(('.html','.js','.css','.txt')) else ''))

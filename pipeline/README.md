@@ -1,36 +1,41 @@
-# `pipeline/` — 音色筛选流水线包说明
+﻿# 音色筛选流水线
 
-🎯 存放统一配置驱动的多语种音色筛选核心代码（S0–S12 + REF）、配置文件、依赖清单与评测资源。进度看板位于根目录 [`dashboard/`](../dashboard/)。
+所有模块从仓库根目录运行。先按[安装演练](../README.md)验证 FFmpeg 和 S1，再用[新数据集接入指南](../docs/04-new-dataset.md)准备清单、选择分组与 ASR 策略，最后分段验收。
 
-- 筛选主流程规范：[docs/01-pipeline-overview.md](../docs/01-pipeline-overview.md)
-- 各数据集调整参考：[docs/02-dataset-adjustments.md](../docs/02-dataset-adjustments.md)
-- 代码地图、环境与运维：[docs/03-architecture-and-ops.md](../docs/03-architecture-and-ops.md)
+| 位置 | 作用 |
+| --- | --- |
+| [examples](examples) | CSV、YAML 模板和纯音样例生成器 |
+| [configs/default.yaml](configs/default.yaml) | 通用标准及 8 个语种的差异 |
+| [configs/local.yaml.example](configs/local.yaml.example) | 本机解释器和模型目录模板 |
+| [configs/datasets](configs/datasets) | 历史语料覆盖值，不能代表新语料的校准结果 |
+| [src/runner.py](src/runner.py) | 生成命令、预检并顺序执行 |
+| [src/preflight.py](src/preflight.py) · [src/batch.py](src/batch.py) | 输入及环境验证、批次配置与状态 |
+| [src/shared](src/shared) | 路径、读写、清单字段、并发锁、断点与音色编号 |
+| [src/stages](src/stages) | S0–S12、REF 和导出实现 |
+| [resources](resources) | 测试文本、语种阈值、数据集简称与历史看板资源 |
+| [requirements](requirements) | 分环境安装清单，详见[运维指南](../docs/03-architecture-and-ops.md) |
 
----
+## 执行顺序
 
-### 目录结构
+S0 单独生成 `s0_manifest/manifest.jsonl`。runner 默认执行如下本地区间。
 
-| 子目录 | 用途 |
-| :--- | :--- |
-| `configs/` | `default.yaml`（通用与 8 语种默认标准）、`local.yaml.example`（本机路径模板）、`datasets/*.yaml`（数据集覆盖示例） |
-| `src/runner.py` | 统一配置驱动流水线入口（`--show-config` / `--dry-run` / `--from` / `--to`） |
-| `src/shared/` | 公共底层工具（`common.py`、`voice_ids.py`） |
-| `src/stages/` | 统一核心阶段模块（S0–S12 + REF） |
-| `resources/` | 8 语种 50 句评测文本（`evaluation/texts/`）、语种阈值、简称配置与看板规则源 |
-| `requirements/` | 各隔离 Python 环境的依赖清单 |
+```text
+s1 → s2 → s3 → s4 → s5 → s6 → s7 → s8 → s9 → s10 → s11_prepare → ref
+```
 
----
+确认授权并显式开启上传后，可继续运行以下区间。
 
-### 快速使用
+```text
+s11_minimax → s11_score → s11_gate → s12 → export
+```
+
+`--from` 和 `--to` 都包含指定阶段。只重算本地评分时使用 `--from s11_score --to s11_gate`。导出会自动复核。批次目录中保留每个阶段的清单与摘要，最近一次执行状态写入 `pipeline_status.json`。
 
 ```bash
-# 1. 复制并按本机环境修改路径配置
-cp pipeline/configs/local.yaml.example pipeline/configs/local.yaml
-
-# 2. 演练整条流水线（不实际执行）
-python3 -B -m pipeline.src.runner --config pipeline/configs/datasets/ja_jvs.yaml \
-  --batch work/japanese/JVS/my_run --from s1 --to s12 --gpu 0 --dry-run
-
-# 3. 启动本地只读看板
-python3 -B -m dashboard.server --host 127.0.0.1 --port 8890
+python3 -m pipeline.src.runner --help
+python3 -m pipeline.src.runner --config pipeline/examples/new_dataset.yaml --show-config
+python3 -m pipeline.src.runner --config pipeline/examples/new_dataset.yaml \
+  --batch work/english/MySpeech/pilot01 --to export --gpu 0 --dry-run
 ```
+
+完整筛选标准见[流程规范](../docs/01-pipeline-overview.md)，历史经验见[数据集调整](../docs/02-dataset-adjustments.md)。

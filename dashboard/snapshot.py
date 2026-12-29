@@ -5,6 +5,7 @@ import gzip
 import hashlib
 import io
 import json
+import os
 import re
 import shutil
 from collections import Counter
@@ -15,7 +16,7 @@ from tempfile import TemporaryDirectory
 from zoneinfo import ZoneInfo
 
 from dashboard.s11_progress import (
-    COMMON_VOICE_S11_DIRS, _cv_reference_run as common_voice_reference_run,
+    _cv_reference_run as common_voice_reference_run,
     _cv_s11_dir as common_voice_s11_directory, checkpoint_scores, evaluation_plan,
 )
 REFERENCE_ALIGNED_RUN = "reference-aligned"
@@ -2852,6 +2853,9 @@ def execution_order(dataset,base):
 
 def snapshot(live=False, *, review=False):
     """v2多语种数据；旧顶层字段继续描述train-clean-100，兼容已有导出。"""
+    if os.getenv("VOICE_BANK_LEGACY_DASHBOARD") != "1":
+        from dashboard.portable import snapshot as run_snapshot
+        return run_snapshot(ROOT / "work", LANGUAGES)
     legacy=_legacy_snapshot(live);rule_text=rules();quotas=voice_quotas()
     audit_path=ROOT/'pipeline/reports/dataset_integrity_20261030/report.json'
     audit=read(audit_path).get('datasets',{}) if audit_path.exists() else {}
@@ -3000,10 +3004,17 @@ def snapshot(live=False, *, review=False):
 def export(directory):
     directory=Path(directory)
     directory.mkdir(parents=True,exist_ok=True)
-    payload=json.dumps(snapshot(),ensure_ascii=False,indent=2)+'\n'
+    data = snapshot()
+    payload=json.dumps(data,ensure_ascii=False,indent=2)+'\n'
     with TemporaryDirectory(dir=directory.parent,prefix='.dashboard-export-') as staging:
         pending=Path(staging)
-        for asset in WEB.iterdir():
+        if data.get("portable"):
+            page = (WEB / "portable.html").read_text(encoding="utf-8").replace(
+                'data-source="/api/snapshot"', 'data-source="dashboard-data.json"')
+            (pending / "index.html").write_text(page, encoding="utf-8")
+            (pending / "index.html").replace(directory / "index.html")
+        assets = (WEB / "portable.js", WEB / "portable.css") if data.get("portable") else WEB.iterdir()
+        for asset in assets:
             if not asset.is_file():
                 continue
             target=directory/asset.name

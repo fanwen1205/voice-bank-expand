@@ -1,5 +1,5 @@
 """Prepare a few attributable, playable examples per stage in the private dashboard cache."""
-import fcntl
+from pipeline.src.shared.locking import lock_file
 import gzip
 import hashlib
 import json
@@ -855,7 +855,7 @@ def catalog(dataset, stage):
         with (parent/'build.lock').open('a') as lock:
             while not examples.is_file():
                 try:
-                    fcntl.flock(lock,fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    lock_file(lock)
                     break
                 except BlockingIOError:
                     time.sleep(.1)

@@ -1,7 +1,7 @@
 """Run and verify whole-reference Qwen3-Omni S12 annotations after the S11 gate."""
 import argparse
 import csv
-import fcntl
+from pipeline.src.shared.locking import directory_lock
 import hashlib
 import json
 import os
@@ -59,17 +59,21 @@ def catalog_row(row, index):
             p["pitch"], "、".join(p["timbre"]), p["speed"], p["emotion"], p["environment"]]
 
 
-def verify(batch, s11_directory, src):
+def verify(batch, s11_directory, src, model_dir=ROOT / "model" / MODEL):
     refs = sorted(final_references(batch, s11_directory=s11_directory), key=lambda r: r["voice_id"])
-    if not refs or list(read_jsonl(src / "inputs.jsonl")) != inputs(refs):
+    if list(read_jsonl(src / "inputs.jsonl")) != inputs(refs):
         raise ValueError("输入清单与 S11 通过的 REF 不一致")
-    cfg = json.loads((src / "results.run.json").read_text())
+    if not refs:
+        if (src / "results.jsonl").exists() and list(read_jsonl(src / "results.jsonl")):
+            raise ValueError("当前通过集为空，但存在历史标注")
+        return [], "empty"
+    cfg = json.loads((src / "results.run.json").read_text(encoding="utf-8"))
     run_id = cfg.pop("run_id")
     if (hashlib.sha256(json.dumps(cfg, sort_keys=True).encode()).hexdigest() != run_id
             or cfg["prompt"] != qwen.PROMPT or cfg["system"] != qwen.SYSTEM
             or cfg["sample_rate"] != qwen.SAMPLE_RATE or cfg["script_sha256"] != sha256(Path(qwen.__file__))
             or cfg["age_band_rule"] != qwen.BAND_RULE or cfg["backend"] != "transformers-thinker"
-            or cfg["model_files_sha256"]["config.json"] != sha256(ROOT / "model" / MODEL / "config.json")):
+            or cfg["model_files_sha256"]["config.json"] != sha256(model_dir / "config.json")):
         raise ValueError("千问推理配置或标签定义发生变化")
     raw = by_voice(read_jsonl(src / "results.jsonl"))
     if raw.keys() != {ref["voice_id"] for ref in refs}:
@@ -92,12 +96,10 @@ def verify(batch, s11_directory, src):
     return rows, run_id
 
 
-def publish(batch, s11_directory, src, out):
-    rows, run_id = verify(batch, s11_directory, src)
+def publish(batch, s11_directory, src, out, model_dir=ROOT / "model" / MODEL):
+    rows, run_id = verify(batch, s11_directory, src, model_dir)
     out.mkdir(parents=True, exist_ok=True)
-    descriptor = os.open(out, os.O_DIRECTORY)
-    try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with directory_lock(out, wait=False):
         summary = out / "summary.json"
         if summary.exists():
             previous = json.loads(summary.read_text())
@@ -120,22 +122,19 @@ def publish(batch, s11_directory, src, out):
                                  raw_directory=str(src.relative_to(batch)), raw_sha256=sha256(src / "results.jsonl"),
                                  repaired_sha256=sha256(src / "repaired.jsonl") if (src / "repaired.jsonl").is_file() else None,
                                  results_sha256=sha256(target), catalog=CATALOG, catalog_sha256=sha256(catalog)))
-    finally:
-        os.close(descriptor)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--batch", type=Path, required=True)
     parser.add_argument("--s11-directory", required=True, choices=("s11_clone", "s11_clone_minimax"))
+    parser.add_argument("--model", type=Path, default=ROOT / "model" / MODEL)
     parser.add_argument("--infer", action="store_true", help="用已指定的可见 GPU 补跑缺失行")
     args = parser.parse_args()
     batch = args.batch.resolve()
     src = batch / "screening_runs/qwen3-omni-s12"
     src.mkdir(parents=True, exist_ok=True)
-    lock = os.open(src, os.O_DIRECTORY)
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with directory_lock(src, wait=False):
         if args.infer and not (src / "repaired.jsonl").is_file():
             if not os.environ.get("CUDA_VISIBLE_DEVICES", "").isdigit():
                 parser.error("请明确指定一张已确认的 GPU")
@@ -144,13 +143,13 @@ def main():
             if path.exists() and list(read_jsonl(path)) != inputs(refs):
                 raise ValueError("已保存的输入与当前 REF 不符")
             write_jsonl(path, inputs(refs))
-            params = SimpleNamespace(input=path, output=src / "results.jsonl", model=ROOT / "model" / MODEL,
+            params = SimpleNamespace(input=path, output=src / "results.jsonl", model=args.model.resolve(),
                                      device_map="cuda:0", attention="sdpa")
-            if qwen.evaluate(params):
+            if not refs:
+                (src / "results.jsonl").touch(exist_ok=True)
+            elif qwen.evaluate(params):
                 raise ValueError("部分千问回答未通过校验，请检查原始输出")
-        publish(batch, args.s11_directory, src, batch / "s12_age_gender")
-    finally:
-        os.close(lock)
+        publish(batch, args.s11_directory, src, batch / "s12_age_gender", args.model.resolve())
 
 
 if __name__ == "__main__":

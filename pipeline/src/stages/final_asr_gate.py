@@ -1,11 +1,10 @@
 """Apply each language's inclusive voice-level gate to complete formal S11 scores."""
 import argparse
 import csv
-import fcntl
+from pipeline.src.shared.locking import directory_lock
 import hashlib
 import json
 import math
-import os
 from collections import Counter, defaultdict
 from fractions import Fraction
 from pathlib import Path
@@ -63,6 +62,14 @@ def digest(path):
     return checksum.hexdigest()
 
 
+def managed_batch(batch):
+    path = batch / "pipeline_config.json"
+    if not path.is_file():
+        return None
+    config = json.loads(path.read_text(encoding="utf-8"))
+    return config if config.get("schema_version") == 2 else None
+
+
 def evaluate(stage, *, empty_language=None):
     """Restrict the denominator to duration-qualified REF voices when available."""
     parent = stage.parent
@@ -76,16 +83,41 @@ def evaluate(stage, *, empty_language=None):
     if len(evaluated) != summary["voices"]:
         raise ValueError("S11 summary and voice count differ")
     targets = by_id(ledger(files[0])) if files else {v:r for v,r in evaluated.items() if r.get("upstream_pass")}
+    cfg = summary.get("config", {})
+    config = managed_batch(parent)
+    strict = cfg.get("backend") == "minimax" or config is not None
+    expected = {}
+    if strict:
+        from pipeline.src.stages.s11_contract import qualified_voices, generation_records, verify_generated
+        plan = json.loads((stage / "plan.json").read_text(encoding="utf-8"))
+        if (summary.get("plan_sha256") != digest(stage / "plan.json") or cfg != plan["config"]
+                or cfg.get("backend") != "minimax" or not summary.get("score_version")):
+            raise ValueError("S11 汇总与生成计划不匹配")
+        voices = qualified_voices(stage, plan)
+        if {v["voice_id"] for v in voices} != set(targets) or set(targets) != set(evaluated):
+            raise ValueError("S11 音色与 REF 通过集合不一致")
+        for v in voices:
+            receipts = generation_records(stage, v)
+            for item in v["utterances"]:
+                expected[item["utt_id"]] = v, item, receipts
+        empty_language = cfg["language"]
+        if not (parent / BATCH_POLICY).is_file():
+            raise ValueError("缺失批次门槛，请执行 s11_gate")
     langs = {r["language"] for r in targets.values()} or set(summary.get("by_language", {}))
     if not langs and not targets and not evaluated and files and empty_language:
         langs = {empty_language}
     if len(langs) != 1:
-        return None
+        raise ValueError("正式门禁需要明确且唯一的语种")
     lang = langs.pop()
     policy, policy_path = resolve_policy(lang, stage)
     if policy is None:
-        return None
+        raise ValueError(f"缺少正式 ASR 策略：{lang}")
     metric, limit = policy["metric"], policy["max_error_rate"]
+    if config is not None:
+        s11 = config["stages"]["s11"]
+        if (config["language"] != lang or s11["metric"] != metric or s11["max_voice_error_rate"] != limit
+                or s11["directory"] != stage.name):
+            raise ValueError("门槛或目录与运行配置不一致")
     observed = summary.get("by_language",{}).get(lang,{}).get("metric")
     if observed and observed.lower() != metric:
         raise ValueError(f"Expected {metric} for {lang}; S11 ledger reports {observed}")
@@ -94,6 +126,8 @@ def evaluate(stage, *, empty_language=None):
     for row in ledger(stage/"clips_results.jsonl"):
         voice = row["voice_id"]
         if voice not in targets:
+            if strict:
+                raise ValueError("评分中包含 REF 通过集合之外的音色")
             continue
         uid = row["utt_id"]
         if uid in seen or row.get("diagnostic") or row["language"] != lang:
@@ -101,6 +135,11 @@ def evaluate(stage, *, empty_language=None):
         seen.add(uid)
         if row["status"] != "scored":
             continue
+        if strict:
+            if uid not in expected or row.get("score_version") != summary["score_version"]:
+                raise ValueError(f"{uid} 未绑定本次评分版本")
+            v, item, receipts = expected[uid]
+            verify_generated(stage, v, item, receipts, score=row)
         if row["metric"] != metric or any(type(row[k]) is not int or row[k] < 0 for k in COUNTS):
             raise ValueError(f"Invalid {metric} edit counts for {uid}")
         t = totals[voice]
@@ -135,9 +174,7 @@ def evaluate(stage, *, empty_language=None):
 
 
 def publish(stage, *, empty_language=None):
-    lock = os.open(stage, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        fcntl.flock(lock,fcntl.LOCK_EX)
+    with directory_lock(stage):
         result = evaluate(stage, empty_language=empty_language)
         if result is None:
             return None
@@ -154,13 +191,18 @@ def publish(stage, *, empty_language=None):
             table.replace(stage/table.name)
             receipt.replace(stage/receipt.name)
         return summary
-    finally:
-        os.close(lock)
 
 
-if __name__ == "__main__":
+def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--batch",required=True,type=Path)
     parser.add_argument("--s11-directory", choices=("s11_clone", "s11_clone_minimax"), default="s11_clone")
     args=parser.parse_args()
-    print(json.dumps(publish(args.batch/args.s11_directory),ensure_ascii=False))
+    summary = publish(args.batch/args.s11_directory)
+    print(json.dumps(summary, ensure_ascii=False))
+    if summary is None or summary["pending"]:
+        raise SystemExit("正式评测未完成，不可进入 S12")
+
+
+if __name__ == "__main__":
+    main()

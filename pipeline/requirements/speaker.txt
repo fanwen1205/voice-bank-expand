@@ -1,0 +1,9 @@
+# Also install the WeSpeaker source/package that provides
+# wespeaker.models.samresnet.SimAM_ResNet100_ASP in this interpreter.
+torch
+torchaudio
+PyYAML>=6
+numpy
+tqdm>=4.66
+pyarrow>=14
+rapidfuzz>=3

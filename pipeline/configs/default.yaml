@@ -13,12 +13,13 @@ envs:
   asr: pipeline/.venv_asr/bin/python
   speaker: pipeline/.venv_speaker/bin/python
   export: pipeline/.venv/bin/python
-  xvoice_root: pipeline/vendor/x-voice
+  omni: pipeline/.venv_omni/bin/python
+  xvoice_root: ""  # 默认使用系统 eSpeak NG，可填写已有 x-voice 目录
   cuda_nvidia_root: ""
 
 models:
   yamnet: model/yamnet
-  dnsmos: model/dnsmos
+  dnsmos: model/dnsmos/sig_bak_ovr.onnx
   pyannote: model/pyannote-community-1
   asr: model/Qwen3-ASR-1.7B
   whisper: model/faster-whisper-large-v3
@@ -62,6 +63,7 @@ stages:
     mode: reference            # reference（原文核对）| dual_asr（双识别互检）
     max_error_rate: 0.05
     batch_size: 16
+    dual_batch_size: 8
     device: cuda:0
 
   s7:
@@ -82,6 +84,7 @@ stages:
     within_groups_only: true
     calibration: null          # 校准报告 JSON 路径（优先于 threshold）
     threshold: 0.70            # 未提供校准报告时的默认余弦阈值
+    max_pairs: 1000000         # 跨片候选对与片内分窗对分别适用此上限
     cluster_threshold: 0.80    # cluster 无标签跨文件聚类时的更严格阈值
     device: cuda:0
 

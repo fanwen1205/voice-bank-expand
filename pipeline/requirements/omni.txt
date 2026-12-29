@@ -1,0 +1,6 @@
+# S12 uses the Qwen3OmniMoe thinker. Install torch for the GPU host first.
+torch
+transformers>=4.57,<5
+accelerate
+safetensors
+numpy

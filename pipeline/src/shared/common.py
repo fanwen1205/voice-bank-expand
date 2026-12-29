@@ -9,7 +9,6 @@ import wave
 from collections import defaultdict
 from pathlib import Path
 
-import numpy as np
 
 ROOT = Path(__file__).resolve().parents[3]
 LEGACY_ROOT = Path(os.environ["VOICE_BANK_LEGACY_ROOT"]) if os.environ.get("VOICE_BANK_LEGACY_ROOT") else None
@@ -188,6 +187,7 @@ def ffmpeg_decode(src, channels, data=None, timeout=300, out_sr=None):
         return None, "ffmpeg_timeout"
     if p.returncode != 0:
         return None, p.stderr.decode("utf-8", "replace").strip()[:300] or "ffmpeg_failed"
+    import numpy as np
     x = np.frombuffer(p.stdout, dtype=np.float32)
     ch = max(int(channels or 1), 1)
     x = x[: len(x) // ch * ch].reshape(-1, ch)
@@ -209,6 +209,8 @@ def build_tasks(recs, chunk):
             s += md.row_group(i).num_rows
         groups = defaultdict(list)
         for r in rs:
+            if not 0 <= r["parquet_row"] < s:
+                raise ValueError(f"{path}: parquet_row 超出范围")
             rg = max(i for i, st in enumerate(starts) if st <= r["parquet_row"])
             groups[rg].append(r)
         tasks += [("parquet", (path, rg, starts[rg], g)) for rg, g in sorted(groups.items())]
@@ -231,5 +233,6 @@ def iter_task_audio(task):
             yield r, None, f"parquet: {e}"[:300]
         return
     for r in recs:
-        blob = (col[r["parquet_row"] - rg_start] or {}).get("bytes")
+        audio = col[r["parquet_row"] - rg_start]
+        blob = audio.get("bytes") if isinstance(audio, dict) else None
         yield r, blob, None if blob else "empty_parquet_blob"

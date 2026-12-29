@@ -22,6 +22,7 @@ from pathlib import Path
 import numpy as np
 from tqdm import tqdm
 
+from pipeline.src.shared.checkpoints import model_files, retry_errors
 from pipeline.src.shared.common import DEFAULT_RUN, build_tasks, dump_line, ffmpeg_decode, iter_task_audio, read_jsonl, write_jsonl
 from pipeline.src.shared.common import stage_output
 
@@ -254,7 +255,7 @@ def main():
     if input_path in [out / n for n in ("results.jsonl", "passed.jsonl", "rejected.jsonl")]:
         ap.error("输出目录不能覆盖输入文件")
     recs = load_input(input_path, args.limit)  # 先校验 S1/S2，再加载模型。
-    cfg = {"input": str(input_path), "model": args.model,
+    cfg = {"input": str(input_path), "model": args.model, "model_files": model_files(args.model),
            "single_threshold": args.single_threshold, "pair_threshold": args.pair_threshold,
            "special_classes": list(SPECIAL_CLASSES), "special_aggregation": "per_window_max",
            "limit": args.limit,
@@ -271,6 +272,7 @@ def main():
             latest[r["audio_id"]] = r
         if set(latest) - {r["audio_id"] for r in recs}:
             ap.error("已有结果包含不属于本次输入的候选")
+    retry_errors(res_path, latest, "s3")
     pending = [r for r in recs if r["audio_id"] not in latest]
     print(f"S1/S2 双通过候选 {len(recs)} 条；已完成 {len(latest)}，待处理 {len(pending)}", flush=True)
     t0 = time.time()
@@ -302,6 +304,7 @@ def main():
     write_jsonl(out / "passed.jsonl", (r for r in rows if r["s3_pass"]))
     write_jsonl(out / "rejected.jsonl", (r for r in rows if not r["s3_pass"]))
     summary = summarize(rows, cfg)
+    summary["errors"] = sum(bool(r.get("s3_error")) for r in rows)
     summary["execution"] = {"workers": args.workers, "threads_per_worker": args.threads}
     summary["elapsed_s_this_run"] = round(time.time() - t0, 2)
     (out / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")

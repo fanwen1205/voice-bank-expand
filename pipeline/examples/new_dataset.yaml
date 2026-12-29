@@ -1,0 +1,13 @@
+# 从仓库根目录执行。文件夹名、S0 --dataset-name 与此处的名称一致。
+dataset: MySpeech
+language: en
+
+stages:
+  s6:
+    mode: reference       # 没有可信逐条原文时改为 dual_asr
+  s7:
+    mode: strict
+  s10:
+    group_by: auto        # 可信全局身份可选 speaker，同一原录音内聚类可选 source
+    threshold: 0.70       # 仅为试跑起点，正式筛选前核验或配置 calibration 报告
+    max_pairs: 1000000

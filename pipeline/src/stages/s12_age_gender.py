@@ -1,17 +1,16 @@
 """S12 对同一批次 REF 入选且已完成 S11 的参考 WAV 做听感年龄和声音类型标注。"""
 import argparse
 import csv
-import fcntl
+from pipeline.src.shared.locking import directory_lock
 import hashlib
 import json
 import math
 import multiprocessing
-import os
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 from pipeline.src.shared.common import sha256, store_json
-from pipeline.src.stages.final_asr_gate import evaluate as evaluate_final_asr
+from pipeline.src.stages.final_asr_gate import evaluate as evaluate_final_asr, managed_batch
 from pipeline.src.shared.common import ROOT, WORK, age_to_group, ffmpeg_decode, local_project_path, read_jsonl, write_jsonl
 
 
@@ -51,12 +50,20 @@ def final_references(batch, *, s11_directory="s11_clone"):
     evaluated = by_voice(read_jsonl(stage / "voices_evaluated.jsonl"))
     if ref_summary["passed"] != len(refs) or summary["voices"] != len(evaluated) or summary.get("diagnostic"):
         raise ValueError(f"{batch} 的 REF 或 S11 清单与正式汇总不符")
-    gate = evaluate_final_asr(stage) if refs else None
-    accepted = set(refs)
+    strict = summary.get("config", {}).get("backend") == "minimax" or managed_batch(batch) is not None
+    gate = evaluate_final_asr(stage) if refs or strict else None
+    accepted = set()
+    if refs and gate is None:
+        raise ValueError("缺少有效的整音色门禁，禁止默认放行")
     if gate is not None:
         policy, decisions = gate
         if policy["pending"] or policy["voices"] != len(refs):
             raise ValueError(f"{batch} 的最终 ASR 判定尚未覆盖全部 REF 音色")
+        if strict:
+            receipt = json.loads((stage/"final_asr_gate.json").read_text(encoding="utf-8"))
+            decisions_hash = receipt.pop("decisions_sha256")
+            if receipt != policy or sha256(stage/"final_asr_voices.csv") != decisions_hash:
+                raise ValueError("最终判定发生变化，请重新执行 s11_gate")
         accepted = {r["source_voice_id"] for r in decisions if r["decision"] == "passed"}
     selected = []
     for voice_id, ref in refs.items():
@@ -151,9 +158,7 @@ def run(batch, out, device="cpu", threads=4, workers=1, *, s11_directory="s11_cl
         raise ValueError(f"未知 S12 输出格式：{profile}")
     out.mkdir(parents=True, exist_ok=True)
     # Lock the directory inode so overlapping writers cannot interleave checkpoints.
-    directory = os.open(out, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        fcntl.flock(directory, fcntl.LOCK_EX)
+    with directory_lock(out):
         summary_path = out / "summary.json"
         if summary_path.exists() and json.loads(summary_path.read_text()).get("output_profile") == "qwen3_omni":
             raise ValueError("该批次已有千问标注，请使用 s12_qwen_omni 校验或补跑")
@@ -234,8 +239,6 @@ def run(batch, out, device="cpu", threads=4, workers=1, *, s11_directory="s11_cl
             publish(error=exc)
             raise
         return json.loads(summary_path.read_text())
-    finally:
-        os.close(directory)
 
 
 def extend_route(batch):

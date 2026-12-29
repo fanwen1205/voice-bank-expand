@@ -3,7 +3,8 @@
 配置合并优先级（后者覆盖前者）：
   1. pipeline/configs/default.yaml（通用默认标准）
   2. default.yaml 中的 languages.<lang>（语种共同标准）
-  3. --config <dataset.yaml>（可选，单数据集特化覆盖）
+  3. pipeline/configs/local.yaml（本机设置）
+  4. --config <dataset.yaml>（可选，单数据集特化覆盖）
 
 用法示例：
   # 查看合并后的生效配置
@@ -15,7 +16,7 @@
 
   # 正式执行指定阶段区间
   python3 -m pipeline.src.runner --config pipeline/configs/datasets/ja_common_voice.yaml \
-      --batch work/japanese/Common-Voice/my_run --from s4 --to s11_gate --gpu 1
+      --batch work/japanese/Common-Voice/my_run --from s1 --to ref --gpu 1
 """
 from __future__ import annotations
 
@@ -24,40 +25,18 @@ import copy
 import json
 import os
 import shlex
-import shutil
 import subprocess
 import sys
 from pathlib import Path
 
+from pipeline.src import batch as batches, preflight
+from pipeline.src.shared.common import store_json
+from pipeline.src.shared.eligibility import skip_stage
+from pipeline.src.shared.locking import directory_lock
+
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG = ROOT / "pipeline/configs/default.yaml"
 LOCAL_CONFIG = ROOT / "pipeline/configs/local.yaml"
-DOTENV_FILE = ROOT / ".env"
-
-
-def load_dotenv(path: Path = DOTENV_FILE) -> None:
-    """加载根目录 .env 到当前进程环境（不覆盖已显式导出的变量，不打印密钥值）。"""
-    if not path.is_file():
-        return
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        key = key.strip()
-        value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
-            value = value[1:-1]
-        if key and value:
-            os.environ.setdefault(key, value)
-
-
-def store_json(path: Path, data: dict) -> None:
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    tmp.replace(path)
 
 STAGE_ORDER = (
     "s1", "s2", "s3", "s4", "s5",
@@ -67,17 +46,39 @@ STAGE_ORDER = (
 )
 
 
+def unique_mapping(items):
+    result = {}
+    for key, value in items:
+        if not isinstance(key, str) or key in result:
+            raise ValueError(f"配置键须为不重复的字符串：{key!r}")
+        result[key] = value
+    return result
+
+
 def load_config_file(path: Path) -> dict:
     raw = path.read_text(encoding="utf-8")
     if path.suffix.lower() == ".json":
-        return json.loads(raw)
+        data = json.loads(raw, object_pairs_hook=unique_mapping)
+        if not isinstance(data, dict):
+            raise ValueError(f"配置文件顶层必须为字典：{path}")
+        return data
     try:
         import yaml  # type: ignore
     except ImportError as exc:
         raise RuntimeError(
             f"读取 {path} 需要 PyYAML（请安装 pyyaml 或使用包含 pyyaml 的 Python 解释器运行）"
         ) from exc
-    data = yaml.safe_load(raw) or {}
+    class ConfigLoader(yaml.SafeLoader):
+        def construct_mapping(self, node, deep=False):
+            self.flatten_mapping(node)
+            return unique_mapping(self.construct_pairs(node, deep=deep))
+
+    try:
+        data = yaml.load(raw, Loader=ConfigLoader)
+    except yaml.YAMLError as exc:
+        raise ValueError(f"YAML 格式错误：{path}，{exc}") from exc
+    if data is None:
+        data = {}
     if not isinstance(data, dict):
         raise ValueError(f"配置文件顶层必须为字典：{path}")
     return data
@@ -97,15 +98,20 @@ def resolve_config(language: str | None, override_path: Path | None) -> dict:
     base = load_config_file(DEFAULT_CONFIG)
     local = load_config_file(LOCAL_CONFIG) if LOCAL_CONFIG.is_file() else {}
     override = load_config_file(override_path) if override_path else {}
+    if language and "language" in override and language != override["language"]:
+        raise ValueError("--language 与配置文件中的 language 冲突")
     lang = language or override.get("language")
     if not lang:
         raise ValueError("必须通过 --language 或配置文件中的 language 指定语种（en/ja/es/ko/pt/id/vi/th）")
 
     languages = base.get("languages", {})
-    if lang not in languages:
+    if not isinstance(lang, str) or lang not in languages:
         raise ValueError(f"未登记的语种：{lang}（支持：{', '.join(sorted(languages))}）")
 
     merged_stages = deep_merge(base.get("stages", {}), languages[lang])
+    schema = dict(envs=base["envs"], models=base["models"], stages=merged_stages)
+    preflight.check_keys(local, schema)
+    preflight.check_keys(override, dict(schema, dataset=None, language=None))
     if "stages" in local:
         merged_stages = deep_merge(merged_stages, local["stages"])
     if "stages" in override:
@@ -114,7 +120,7 @@ def resolve_config(language: str | None, override_path: Path | None) -> dict:
     merged_envs = deep_merge(deep_merge(base.get("envs", {}), local.get("envs", {})), override.get("envs", {}))
     merged_models = deep_merge(deep_merge(base.get("models", {}), local.get("models", {})), override.get("models", {}))
 
-    return {
+    cfg = {
         "dataset": override.get("dataset"),
         "language": lang,
         "envs": merged_envs,
@@ -126,6 +132,8 @@ def resolve_config(language: str | None, override_path: Path | None) -> dict:
             "override": str(override_path) if override_path else None,
         },
     }
+    preflight.validate_config(cfg)
+    return cfg
 
 
 def _abs(p: str) -> str:
@@ -134,10 +142,12 @@ def _abs(p: str) -> str:
 
 
 def _cuda_lib_path(cfg: dict) -> str:
-    nvidia_root = Path(cfg["envs"]["cuda_nvidia_root"])
+    if not cfg["envs"]["cuda_nvidia_root"]:
+        return ""
+    nvidia_root = ROOT / cfg["envs"]["cuda_nvidia_root"]
     if not nvidia_root.is_dir():
         return ""
-    return ":".join(str(p) for p in sorted(nvidia_root.glob("*/lib")))
+    return os.pathsep.join(str(p) for p in sorted(nvidia_root.glob("*/lib")))
 
 
 def build_stage_plan(cfg: dict, batch: Path, gpu: str | None) -> dict[str, dict]:
@@ -298,7 +308,7 @@ def build_stage_plan(cfg: dict, batch: Path, gpu: str | None) -> dict[str, dict]
     if c["mode"] == "passthrough":
         plan["s7"] = {
             "title": "S7 边界沿用原切点（passthrough）",
-            "action": "s7_passthrough",
+            "action": "skip", "stage_number": 7,
             "src": s6_dir / "passed.jsonl",
             "dst_dir": s7_dir,
             "cmd": None,
@@ -325,9 +335,11 @@ def build_stage_plan(cfg: dict, batch: Path, gpu: str | None) -> dict[str, dict]
     c = st["s8"]
     if not c.get("enabled", True):
         plan["s8"] = {
-            "title": f"S8 有效人声语速筛选（{lang} 语种暂未定标，已跳过）",
+            "title": f"S8 有效人声语速筛选（{lang} 已按配置跳过）",
             "cmd": None,
-            "note": f"语种 {lang} 尚未配置 S8 语速范围（enabled=false），请先独立定标后再启用。",
+            "action": "skip", "stage_number": 8,
+            "src": s7_dir / "passed.jsonl",
+            "dst_dir": s8_dir,
             "env": {},
         }
     else:
@@ -343,9 +355,10 @@ def build_stage_plan(cfg: dict, batch: Path, gpu: str | None) -> dict[str, dict]
         if "es_syllables_per_second" in c:
             lo, hi = c["es_syllables_per_second"]
             s8_cmd += ["--es-syllables-per-second", str(lo), str(hi)]
-            xvoice = Path(envs["xvoice_root"])
-            s8_env["PYTHONPATH"] = str(xvoice / "site-packages")
-            s8_env["PHONEMIZER_ESPEAK_LIBRARY"] = str(xvoice / "native/lib/libespeak-ng.so")
+            if envs["xvoice_root"]:
+                xvoice = ROOT / envs["xvoice_root"]
+                s8_env["PYTHONPATH"] = str(xvoice / "site-packages")
+                s8_env["PHONEMIZER_ESPEAK_LIBRARY"] = str(xvoice / "native/lib/libespeak-ng.so")
         if "min_mora_per_s" in c:
             s8_cmd += ["--min-mora-per-s", str(c["min_mora_per_s"]), "--max-mora-per-s", str(c["max_mora_per_s"])]
         plan["s8"] = {
@@ -354,9 +367,9 @@ def build_stage_plan(cfg: dict, batch: Path, gpu: str | None) -> dict[str, dict]
             "env": s8_env,
         }
 
-    # S9: 同人文本去重（若 S8 未启用，直接读取 S7 通过清单）
+    # S9: 同人文本去重（跳过 S8 的记录保留真实的未测状态）
     c = st["s9"]
-    s9_input = s8_dir / "passed.jsonl" if st["s8"].get("enabled", True) else s7_dir / "passed.jsonl"
+    s9_input = s8_dir / "passed.jsonl"
     plan["s9"] = {
         "title": "S9 同人文本去重",
         "cmd": [
@@ -365,6 +378,7 @@ def build_stage_plan(cfg: dict, batch: Path, gpu: str | None) -> dict[str, dict]
             "--out", str(s9_dir),
             "--similarity-threshold", str(c["similarity_threshold"]),
             "--min-near-units", str(c["min_near_units"]),
+            "--group-by", st["s10"]["group_by"],
         ],
         "env": {},
     }
@@ -377,7 +391,10 @@ def build_stage_plan(cfg: dict, batch: Path, gpu: str | None) -> dict[str, dict]
         "--out", str(s10_dir),
         "--model", _abs(models["speaker"]),
         "--device", str(c["device"]),
-        "--group-by", str(c.get("group_by", "auto")),
+        "--group-by", str(c["group_by"]),
+        "--max-pairs", str(c["max_pairs"]),
+        "--dedup-similarity", str(st["s9"]["similarity_threshold"]),
+        "--dedup-min-units", str(st["s9"]["min_near_units"]),
     ]
     if c.get("within_groups_only", True):
         s10_cmd.append("--within-groups-only")
@@ -419,6 +436,12 @@ def build_stage_plan(cfg: dict, batch: Path, gpu: str | None) -> dict[str, dict]
             "--input", str(s10_dir / "passed.jsonl"),
             "--out", str(s11_dir),
             "--texts", _abs(c["texts"]),
+            "--asr-model", _abs(models["asr"]),
+            "--backend", c["clone_backend"],
+            "--language", lang,
+            "--min-seconds", str(st["ref"]["min_seconds"]),
+            "--target-seconds", str(st["ref"]["target_seconds"]),
+            "--max-seconds", str(st["ref"]["max_seconds"]),
             "--count", str(c["count"]),
             "--max-error-rate", str(c["max_clip_error_rate"]),
             "--asr-batch-size", str(c["asr_batch_size"]),
@@ -440,7 +463,7 @@ def build_stage_plan(cfg: dict, batch: Path, gpu: str | None) -> dict[str, dict]
         "title": "S11 Qwen3-ASR 独立识别与汇总评分",
         "cmd": [
             _abs(envs["asr"]), "-B", "-m", "pipeline.src.stages.s11_clone_intelligibility",
-            "collect",
+            "score-all", "--device", st["s6"]["device"],
             "--out", str(s11_dir),
         ],
         "env": gpu_env(),
@@ -466,7 +489,8 @@ def build_stage_plan(cfg: dict, batch: Path, gpu: str | None) -> dict[str, dict]
     plan["s12"] = {
         "title": "S12 Qwen3-Omni 整段听感属性标注",
         "cmd": [
-            _abs(envs["asr"]), "-B", "-m", "pipeline.src.stages.s12_qwen_omni",
+            _abs(envs["omni"]), "-B", "-m", "pipeline.src.stages.s12_qwen_omni",
+            "--model", _abs(models["omni"]),
             "--batch", str(batch),
             "--s11-directory", str(c["directory"]),
             "--infer",
@@ -487,79 +511,132 @@ def build_stage_plan(cfg: dict, batch: Path, gpu: str | None) -> dict[str, dict]
     return plan
 
 
-def run_passthrough_s7(src: Path, dst_dir: Path) -> None:
-    dst_dir.mkdir(parents=True, exist_ok=True)
-    if not src.is_file():
-        raise FileNotFoundError(f"S7 passthrough 缺少输入：{src}")
-    shutil.copy2(src, dst_dir / "passed.jsonl")
-    store_json(dst_dir / "run_config.json", {
-        "mode": "passthrough",
-        "accept_all_s6_passed": True,
-        "source": str(src),
-    })
-
-
 def format_cmd(step: dict) -> str:
     prefix = " ".join(f"{k}={shlex.quote(v)}" for k, v in step.get("env", {}).items())
     body = " ".join(shlex.quote(a) for a in step["cmd"])
     return f"{prefix} {body}".strip()
 
 
-def main() -> int:
-    load_dotenv()
-    parser = argparse.ArgumentParser(description="统一配置驱动的多语种音色筛选 Pipeline Runner")
-    parser.add_argument("--language", help="语种代码（en/ja/es/ko/pt/id/vi/th），若 --config 已声明可省略")
-    parser.add_argument("--config", help="数据集覆盖配置文件（YAML 或 JSON）")
-    parser.add_argument("--batch", help="批次工作目录，例如 work/japanese/JVS/my_run")
-    parser.add_argument("--from", dest="start", choices=STAGE_ORDER, default="s1", help="起始阶段（默认 s1）")
-    parser.add_argument("--to", dest="end", choices=STAGE_ORDER, default="s12", help="结束阶段（默认 s12）")
-    parser.add_argument("--gpu", default=None, help="指定物理 GPU 编号（写入 CUDA_VISIBLE_DEVICES）")
-    parser.add_argument("--show-config", action="store_true", help="仅打印合并后的生效配置并退出")
-    parser.add_argument("--dry-run", action="store_true", help="仅打印将执行的阶段命令，不实际运行")
-    args = parser.parse_args()
 
+def run_stage(command, env):
+    subprocess.run(command, cwd=ROOT, env=env, check=True)
+
+
+def execute(sid, step, language):
+    if step.get("action") == "skip":
+        skip_stage(step["src"], step["dst_dir"], step["stage_number"], language)
+        return
+    if step.get("action") == "write_threshold_and_run":
+        store_json(step["threshold_file"], step["threshold_payload"])
+    env = dict(os.environ, PYTHONUTF8="1", HF_HUB_OFFLINE="1")
+    if sid != "s11_minimax":
+        env.pop("MINIMAX_API_KEY", None)
+    env.update(step.get("env", {}))
+    run_stage(step["cmd"], env)
+    if sid == "export":
+        run_stage([*step["cmd"], "--verify-only"], env)
+
+
+def run(args):
     cfg = resolve_config(args.language, Path(args.config) if args.config else None)
     if args.show_config:
         print(json.dumps(cfg, ensure_ascii=False, indent=2))
-        return 0
-
+        return
     if not args.batch:
-        parser.error("执行或 --dry-run 时必须提供 --batch")
-    batch = Path(args.batch)
-    if not batch.is_absolute():
-        batch = ROOT / batch
-
+        raise ValueError("请提供 --batch")
+    batch = (ROOT / args.batch).resolve()
     i0, i1 = STAGE_ORDER.index(args.start), STAGE_ORDER.index(args.end)
     if i0 > i1:
-        parser.error(f"起始阶段 {args.start} 不能晚于结束阶段 {args.end}")
-
+        raise ValueError(f"起始阶段 {args.start} 不能晚于结束阶段 {args.end}")
+    selected = STAGE_ORDER[i0:i1+1]
     plan = build_stage_plan(cfg, batch, args.gpu)
-    selected = STAGE_ORDER[i0 : i1 + 1]
+    if args.max_voices is not None:
+        if args.max_voices < 0 or "s11_minimax" not in selected:
+            raise ValueError("--max-voices 只用于包含 s11_minimax 的区间且不能为负")
+        plan["s11_minimax"]["cmd"].extend(["--max-voices", str(args.max_voices)])
+    if args.allow_minimax_upload:
+        plan["s11_minimax"]["cmd"].append("--allow-minimax-upload")
+    print(f"Pipeline | language={cfg['language']} | dataset={cfg['dataset'] or '-'} | "
+          f"stages={args.start}..{args.end} | batch={batch}", flush=True)
+    if args.dry_run:
+        print("仅显示计划，未检查输入、依赖或上游执行状态。")
+        for sid in selected:
+            step = plan[sid]
+            print(f"[{sid}] {step['title']}")
+            print("  " + (format_cmd(step) if step["cmd"] else "保留未测标记并传递合格候选"))
+        if "export" in selected:
+            print("导出后自动重跑 --verify-only")
+        return
 
-    print(f"=== Pipeline Runner | language={cfg['language']} | dataset={cfg['dataset'] or '-'} | stages={args.start}..{args.end} ===")
-    print(f"Batch: {batch}\n")
+    if "s11_minimax" in selected and not (args.allow_minimax_upload or args.preflight or args.check_input):
+        raise ValueError("该区间涉及上传 REF 到 MiniMax 和可能计费的合成，请先运行到 ref，确认授权后显式指定 --allow-minimax-upload")
+    info = preflight.manifest_summary(batch, cfg)
+    print("S0", json.dumps(info, ensure_ascii=False), flush=True)
+    if info.get("needs_dual_asr") and cfg["stages"]["s6"]["mode"] == "reference":
+        print("注意：缺少可信原文的样本在 S6 将转入复核。可按原文可靠性拆批，或明确选择 dual_asr。")
+        if not info.get("trusted_text") and "s6" in selected:
+            raise ValueError("没有可信原文，请提供已核实的标注或改用 stages.s6.mode: dual_asr")
+    try:
+        batches.check_layout(ROOT, batch, info)
+    except ValueError as exc:
+        if "export" in selected or "s11_minimax" in selected:
+            raise
+        print(f"注意：此目录不能直接用于正式导出。{exc}")
+    if cfg["stages"]["s7"]["mode"] == "passthrough":
+        print("S7 沿用原切点，不测量边界。")
+    if not cfg["stages"]["s8"]["enabled"]:
+        print("S8 已关闭，语速未测。")
+    if args.check_input:
+        return
+    preflight.validate_route(cfg, selected, args.gpu)
+    preflight.check_runtime(cfg, plan, selected, parquet=bool(info.get("parquet")))
+    if args.preflight:
+        print("输入、配置和所选阶段的环境预检通过。未加载模型、运行推理、核验历史产物或调用服务。")
+        return
 
-    if not args.dry_run:
-        store_json(batch / "pipeline_config.json", cfg)
+    with directory_lock(batch, wait=False):
+        config = batches.contract(ROOT, batch, cfg, info)
+        state = batches.check_resume(batch, config, STAGE_ORDER, args.start)
+        store_json(batch / "pipeline_config.json", config)
+        # A rerun can invalidate all following stage receipts, even if it fails.
+        for sid in STAGE_ORDER[i0:]:
+            state["stages"].pop(sid, None)
+        for sid in selected:
+            step = plan[sid]
+            print(f"[{sid}] {step['title']}", flush=True)
+            batches.mark(batch, state, sid, "running")
+            try:
+                execute(sid, step, cfg["language"])
+                result = batches.receipt(batch, config, sid, state["stages"])
+            except BaseException:
+                batches.mark(batch, state, sid, "failed")
+                raise
+            state["stages"][sid] = result
+            batches.mark(batch, state, sid, "complete")
+            if sid == "ref":
+                print(f"REF 通过 {result['passed']} 个音色，预计 {result['passed']*50} 条目标句（不含重试）。", flush=True)
 
-    for stage_id in selected:
-        step = plan[stage_id]
-        print(f"[{stage_id}] {step['title']}")
-        if step.get("action") == "s7_passthrough":
-            print(f"  -> copy {step['src']} => {step['dst_dir'] / 'passed.jsonl'} (accept_all_s6_passed=true)")
-            if not args.dry_run:
-                run_passthrough_s7(step["src"], step["dst_dir"])
-            continue
-        if step.get("cmd") is None:
-            print(f"  -> SKIP / NOTE: {step.get('note', '未配置执行命令')}")
-            continue
-        if step.get("action") == "write_threshold_and_run" and not args.dry_run:
-            store_json(step["threshold_file"], step["threshold_payload"])
-        print(f"  $ {format_cmd(step)}")
-        if not args.dry_run:
-            env = dict(os.environ)
-            env.update(step.get("env", {}))
-            subprocess.run(step["cmd"], cwd=ROOT, env=env, check=True)
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="统一配置驱动的多语种音色筛选 Pipeline Runner")
+    parser.add_argument("--language", help="语种代码，若 --config 已声明可省略")
+    parser.add_argument("--config", help="数据集覆盖配置文件（YAML 或 JSON）")
+    parser.add_argument("--batch", help="批次目录，例如 work/japanese/JVS/my_run")
+    parser.add_argument("--from", dest="start", choices=STAGE_ORDER, default="s1")
+    parser.add_argument("--to", dest="end", choices=STAGE_ORDER, default="ref", help="默认停在 ref，不外发")
+    parser.add_argument("--gpu", default=None, help="指定物理 GPU 编号，写入 CUDA_VISIBLE_DEVICES")
+    parser.add_argument("--allow-minimax-upload", action="store_true", help="允许本轮上传参考音频和付费合成")
+    parser.add_argument("--max-voices", type=int, help="允许的最大 REF 音色数，超限不执行")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--show-config", action="store_true", help="仅打印合并后的配置")
+    mode.add_argument("--dry-run", action="store_true", help="仅显示计划，不校验文件")
+    mode.add_argument("--check-input", action="store_true", help="检查 S0 清单、文件及配置")
+    mode.add_argument("--preflight", action="store_true", help="检查输入与所选阶段环境，不执行阶段")
+    try:
+        run(parser.parse_args(argv))
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        print(f"执行失败：{exc}", file=sys.stderr)
+        return 1
     return 0
 
 

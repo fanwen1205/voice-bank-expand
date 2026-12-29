@@ -16,6 +16,9 @@ from pathlib import Path
 
 from tqdm import tqdm
 
+from pipeline.src.shared.checkpoints import retry_errors
+from pipeline.src.shared.manifest import SOURCES as RELIABLE_SOURCES, trusted_text
+
 from pipeline.src.shared.common import ROOT, DEFAULT_RUN, build_tasks, dump_line, iter_task_audio, read_jsonl, write_jsonl
 from pipeline.src.shared.common import stage_output
 from pipeline.src.stages.s3_yamnet import crop_candidate
@@ -26,7 +29,6 @@ LANGUAGES = {"en": ("English", "wer"), "es": ("Spanish", "wer"),
              "pt": ("Portuguese", "wer"), "id": ("Indonesian", "wer"),
              "ja": ("Japanese", "cer"), "ko": ("Korean", "cer"),
              "vi": ("Vietnamese", "cer"), "th": ("Thai", "cer")}
-RELIABLE_SOURCES = {"dataset", "dataset_lab", "dataset_normalized", "manual", "human_verified"}
 
 
 def validate_record(rec):
@@ -65,12 +67,7 @@ def review_reason(rec):
     reference = rec.get("reference_text")
     if not isinstance(reference, str) or not reference.strip():
         return "needs_dual_asr_no_reference"
-    reliable = rec.get("reference_text_reliable")
-    validated_reading = (rec.get("dataset") == "Common-Voice"
-                         and (rec.get("extra") or {}).get("subset") == "validated"
-                         and rec.get("text_source") == "dataset:validated.tsv")
-    if reliable is False or (reliable is not True and rec.get("text_source") not in RELIABLE_SOURCES
-                             and not validated_reading):
+    if not trusted_text(rec):
         return "needs_dual_asr_unreliable_reference"
     if not normalize(reference, LANGUAGES[rec["language"]][1]):
         return "empty_normalized_reference"
@@ -129,7 +126,7 @@ def evaluate(rec, transcript, asr_language, max_error_rate):
         reasons.append(f"high_{metric}")
     if not hypothesis:
         reasons.append("empty_transcript")
-    return dict(rec, s6_pass=not reasons, s6_reasons=reasons, s6_error=None, s6_review_required=False,
+    return dict(rec, s6_pass=not reasons, s6_status="rejected" if reasons else "passed", s6_reasons=reasons, s6_error=None, s6_review_required=False,
                 s6_mode="reference_comparison", s6_asr_text=transcript, s6_asr_language=asr_language,
                 s6_metric=metric, s6_error_rate=score, s6_threshold=max_error_rate,
                 s6_reference_normalized=reference, s6_hypothesis_normalized=hypothesis,
@@ -142,7 +139,9 @@ def evaluate(rec, transcript, asr_language, max_error_rate):
 
 
 def failed(rec, reason, error=None, review=False):
-    return dict(rec, s6_pass=False, s6_reasons=[reason], s6_error=str(error)[:500] if error else None,
+    status = "review" if review else "error"
+    detail = (str(error) or type(error).__name__) if error is not None else reason
+    return dict(rec, s6_pass=False, s6_status=status, s6_reasons=[reason], s6_error=None if review else detail[:500],
                 s6_review_required=review, s6_mode="pending_dual_asr" if review else None,
                 s6_asr_text=None, s6_asr_language=None,
                 s6_metric=LANGUAGES.get(rec["language"], (None, None))[1], s6_error_rate=None,
@@ -186,6 +185,8 @@ def process_batch(items, model, cfg):
         try:
             transcripts = model.transcribe_batch([x for _, _, x in ready],
                                                  [LANGUAGES[r['language']][0] for _, r, _ in ready])
+            if len(transcripts) != len(ready):
+                raise ValueError("ASR 批量返回数量不符")
         except Exception as exc:
             # 批次运行异常时逐条重试，避免将一个批次问题冒充整批音频质量不合格。
             batch_error = str(exc)[:500]
@@ -206,6 +207,26 @@ def process_batch(items, model, cfg):
     return outputs
 
 
+def decision_counts(rows):
+    counts = Counter(r["s6_status"] for r in rows)
+    if set(counts) - {"passed", "rejected", "error", "review"}:
+        raise ValueError("存在未知 S6 结果状态")
+    return dict(total=len(rows), passed=counts["passed"], rejected=counts["rejected"],
+                errors=counts["error"], review_required=counts["review"])
+
+
+def publish_decisions(out, rows):
+    for r in rows:
+        if (r["s6_pass"] != (r["s6_status"] == "passed")
+                or bool(r.get("s6_review_required")) != (r["s6_status"] == "review")
+                or bool(r.get("s6_error")) != (r["s6_status"] == "error")):
+            raise ValueError(f"S6 状态冲突：{r['audio_id']}")
+    counts = decision_counts(rows)
+    for state, filename in (("passed", "passed"), ("rejected", "rejected"), ("error", "errors"), ("review", "review")):
+        write_jsonl(out / (filename+".jsonl"), (r for r in rows if r["s6_status"] == state))
+    return counts
+
+
 def summarize(rows, cfg):
     groups = defaultdict(list)
     for r in rows:
@@ -216,20 +237,18 @@ def summarize(rows, cfg):
         scored = [r for r in group if r["s6_error_rate"] is not None]
         units = sum(r["s6_reference_units"] for r in scored)
         errors = sum(r["s6_substitutions"]+r["s6_deletions"]+r["s6_insertions"] for r in scored)
-        by[key] = dict(total=len(group), passed=len(good), rejected=len(group)-len(good),
-                       review_required=sum(r["s6_review_required"] for r in group),
+        by[key] = dict(**decision_counts(group),
                        passed_duration_s=round(sum(r["end_s"]-r["start_s"] for r in good), 3),
                        corpus_error_rate=errors/units if units else None,
                        reasons=dict(Counter(reason for r in group for reason in r["s6_reasons"])))
-    return dict(total=len(rows), passed=sum(r["s6_pass"] for r in rows),
-                rejected=sum(not r["s6_pass"] for r in rows), by_dataset_language=by, config=cfg)
+    return dict(**decision_counts(rows), by_dataset_language=by, config=cfg)
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--input", default=str(DEFAULT_RUN/"s5_diarize/passed.jsonl"))
     ap.add_argument("--out", default=None)
-    ap.add_argument("--model", default=str(ROOT.parent/"tts_eval/models/Qwen3-ASR-1.7B"))
+    ap.add_argument("--model", default=str(ROOT/"model/Qwen3-ASR-1.7B"))
     ap.add_argument("--device", default="auto")
     ap.add_argument("--max-error-rate", type=float, default=0.05)
     ap.add_argument("--max-new-tokens", type=int, default=1024)
@@ -250,7 +269,7 @@ def main():
     recs = load_input(inp, args.limit)
     if not (model_path/"config.json").is_file():
         ap.error("请指定本地 Qwen3-ASR 模型目录")
-    cfg = dict(input=str(inp), input_sha256=sha256(inp), model=str(model_path),
+    cfg = dict(schema_version=2, input=str(inp), input_sha256=sha256(inp), model=str(model_path),
                model_configs={p.name:sha256(p) for p in sorted(model_path.glob('*.json'))},
                model_weights={p.name:dict(bytes=p.stat().st_size, mtime_ns=p.stat().st_mtime_ns)
                               for p in sorted(model_path.glob('*.safetensors'))},
@@ -270,6 +289,7 @@ def main():
             latest[r["audio_id"]] = r
         if set(latest)-{r["audio_id"] for r in recs}:
             ap.error("断点结果不属于本次输入")
+    retry_errors(res, latest, "s6")
     pending = [r for r in recs if r["audio_id"] not in latest]
     print(f"S1~S5 全通过 {len(recs)} 条；已完成 {len(latest)}，待处理 {len(pending)}", flush=True)
     t0 = time.time()
@@ -297,9 +317,7 @@ def main():
                 latest[r["audio_id"]] = r
                 bar.update(1)
     rows = [latest[r["audio_id"]] for r in recs]
-    write_jsonl(out/"passed.jsonl", (r for r in rows if r["s6_pass"]))
-    write_jsonl(out/"rejected.jsonl", (r for r in rows if not r["s6_pass"]))
-    write_jsonl(out/"review.jsonl", (r for r in rows if r["s6_review_required"]))
+    publish_decisions(out, rows)
     fields = ["audio_id", "speaker_id", "reference_text", "s6_asr_text", "s6_metric", "s6_error_rate",
               "s6_substitutions", "s6_deletions", "s6_insertions", "s6_pass", "s6_reasons"]
     with (out/"scores.csv").open("w", encoding="utf-8", newline="") as f:

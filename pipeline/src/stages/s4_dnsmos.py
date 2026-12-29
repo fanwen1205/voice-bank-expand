@@ -17,6 +17,7 @@ from pathlib import Path
 import numpy as np
 from tqdm import tqdm
 
+from pipeline.src.shared.checkpoints import retry_errors
 from pipeline.src.shared.common import ROOT, DEFAULT_RUN, build_tasks, dump_line, iter_task_audio, read_jsonl, write_jsonl
 from pipeline.src.shared.common import stage_output
 from pipeline.src.stages.s3_yamnet import crop_candidate, validate_record as validate_s2_record
@@ -285,6 +286,7 @@ def main():
             latest[r["audio_id"]] = r
         if set(latest) - {r["audio_id"] for r in recs}:
             ap.error("已有结果不属于本次输入")
+    retry_errors(res, latest, "s4")
     pending = [r for r in recs if r["audio_id"] not in latest]
     print(f"S1/S2/S3 全通过 {len(recs)} 条，已完成 {len(latest)}，待处理 {len(pending)}", flush=True)
     t0 = time.time()
@@ -306,6 +308,7 @@ def main():
     write_jsonl(out / "passed.jsonl", (r for r in rows if r["s4_pass"]))
     write_jsonl(out / "rejected.jsonl", (r for r in rows if not r["s4_pass"]))
     summary = summarize(rows, cfg)
+    summary["errors"] = sum(bool(r.get("s4_error")) for r in rows)
     summary["execution_device_this_run"] = model.device if model is not None else None
     summary["execution_providers_this_run"] = model.providers if model is not None else None
     summary["decode_workers_this_run"] = args.decode_workers

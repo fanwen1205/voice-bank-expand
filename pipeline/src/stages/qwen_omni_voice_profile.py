@@ -1,11 +1,10 @@
 """Run a resumable Qwen3-Omni listening evaluation on local, checksummed reference WAVs."""
 
 import argparse
-import fcntl
+from pipeline.src.shared.locking import directory_lock
 import hashlib
 import json
 import math
-import os
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -246,12 +245,8 @@ def main():
     if args.input.resolve() == args.output.resolve() or args.output.suffix != ".jsonl":
         parser.error("请提供独立的 .jsonl 输出路径")
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    directory = os.open(args.output.parent, os.O_DIRECTORY)
-    try:
-        fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with directory_lock(args.output.parent, wait=False):
         return evaluate(args)
-    finally:
-        os.close(directory)
 
 
 if __name__ == "__main__":

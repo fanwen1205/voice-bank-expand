@@ -39,6 +39,8 @@ from tqdm import tqdm
 from pipeline.src.shared.common import (DEFAULT_RUN, build_tasks, dump_line, ffmpeg_decode, ffprobe, iter_task_audio,
                     read_jsonl, write_jsonl)
 from pipeline.src.shared.common import stage_output
+from pipeline.src.shared.manifest import inspect_rows
+from pipeline.src.shared.checkpoints import checkpoint
 
 LOSSY = {"mp3", "mp2", "opus", "aac", "vorbis", "wmav1", "wmav2", "ac3", "eac3",
          "amr_nb", "amr_wb", "speex", "gsm", "adpcm_ima_wav", "adpcm_ms"}
@@ -242,12 +244,8 @@ def main():
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     res_path = out / "results.jsonl"
-    if args.restart and res_path.exists():
-        res_path.unlink()
-
-    done = set()
-    if res_path.exists():
-        done = {r["audio_id"] for r in read_jsonl(res_path)}
+    inspect_rows(read_jsonl(args.manifest), files=False)
+    done = checkpoint(out, args.manifest, dict(cfg, limit=args.limit), args.restart)
     recs = []
     for i, r in enumerate(read_jsonl(args.manifest)):
         if args.limit and i >= args.limit:
@@ -260,7 +258,7 @@ def main():
     if recs:
         tasks = build_tasks(recs, args.chunk)
         with open(res_path, "a", encoding="utf-8") as f, \
-                Pool(args.workers, initializer=init_worker, initargs=(cfg,)) as pool, \
+                Pool(min(args.workers, len(tasks)), initializer=init_worker, initargs=(cfg,)) as pool, \
                 tqdm(total=len(recs), unit="条", smoothing=0.05) as bar:
             for res in pool.imap_unordered(run_task, tasks):
                 f.write("".join(dump_line(r) for r in res))
@@ -274,6 +272,7 @@ def main():
     n_pass = write_jsonl(out / "passed.jsonl", (r for r in rows if r["s1_pass"]))
     n_rej = write_jsonl(out / "rejected.jsonl", (r for r in rows if not r["s1_pass"]))
     summary = summarize(rows, cfg)
+    summary["errors"] = sum(bool(r.get("s1_error")) for r in rows)
     summary["elapsed_s_this_run"] = round(time.time() - t0, 1)
     (out / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps(summary["by_dataset_language"], ensure_ascii=False, indent=2))

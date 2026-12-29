@@ -1,0 +1,26 @@
+﻿<!doctype html>
+<html lang="zh-CN" data-source="/api/snapshot">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>音色库 · 筛选批次</title>
+<link rel="stylesheet" href="portable.css">
+<link rel="icon" href="data:,">
+</head>
+<body>
+<header><div class="head">
+<div class="brand"><svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><path d="M3 14v4m5-9v14m5-19v24m6-20v16m5-12v8m5-6v4" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="3"/></svg>音色库</div>
+<small id="stamp">正在读取批次记录</small></div></header>
+<main>
+<nav>
+<div><h1>筛选批次</h1><p id="count" class="muted" aria-live="polite"></p></div>
+<div class="controls"><select id="lang" aria-label="按语种筛选"><option value="">全部语种</option></select>
+<button id="refresh" type="button">刷新</button></div>
+</nav>
+<div id="notice" role="status"></div>
+<section id="items" aria-label="批次列表"></section>
+<p id="foot" class="muted">页面只显示本地保存的阶段统计。展开批次可查看各步的处理量，跳过的步骤不计为实测通过。</p>
+</main>
+<script src="portable.js"></script>
+</body>
+</html>
