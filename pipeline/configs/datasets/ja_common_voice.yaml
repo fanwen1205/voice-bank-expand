@@ -1,0 +1,9 @@
+# 日语 Common Voice 27.0 覆盖配置（其余全部继承 default.yaml + languages.ja）
+dataset: Common-Voice
+language: ja
+
+stages:
+  s4:
+    min_ovrl: 3.4          # 3.5 -> 3.4，保留严格 S7
+  s7:
+    mode: strict

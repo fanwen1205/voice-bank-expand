@@ -1,0 +1,8 @@
+# Python 3.10，建议独立环境，避免影响现有 torch/Silero 环境。
+# tf-keras 依赖 tensorflow；只装一份，脚本中禁用 GPU。
+tensorflow==2.16.2
+tensorflow-hub==0.16.1
+tf-keras==2.16.0
+numpy>=1.23.5,<2
+pyarrow>=14
+tqdm>=4.66

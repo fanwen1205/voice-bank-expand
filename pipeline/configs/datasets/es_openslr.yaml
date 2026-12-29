@@ -1,0 +1,11 @@
+# 西班牙语 OpenSLR（拉美短朗读 4 秒版）覆盖配置
+dataset: OpenSLR
+language: es
+
+stages:
+  s2:
+    min_speech: 4.0        # 短朗读放宽有效人声下限 5s -> 4s
+  s4:
+    min_ovrl: 3.4
+  s7:
+    mode: strict

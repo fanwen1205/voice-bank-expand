@@ -1,0 +1,30 @@
+# Temporary & local
+.scratch/
+__pycache__/
+*.py[cod]
+*.tmp
+
+# Secrets & local machine overrides
+.env
+minimax密钥.txt
+*.key
+pipeline/configs/local.yaml
+
+# Large data, work artifacts, models, deliveries, and virtualenvs
+data/
+work/
+final/
+delivery/
+model/
+Minimax/
+oline/
+pipeline/.venv*
+pipeline/dashboard_site/
+pipeline/vendor/
+
+# Historical per-dataset scripts, run reports, calibration pairs, and doc archives (kept locally, not tracked in Git)
+pipeline/src/datasets/
+pipeline/reports/
+pipeline/resources/genshin-s10-calibration/
+pipeline/resources/castbox-ja.html
+docs/archive/

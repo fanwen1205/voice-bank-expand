@@ -1,0 +1,64 @@
+{
+  "version": 1,
+  "source": "用户提供的已有音色与总目标表，2026-11-11",
+  "allocation": "按语种、年龄段与性别逐格抵扣；超额不抵扣其他格；目标为零表示该格无新增需求。候选未经确认入库与年龄标注，不计入已有。",
+  "normalization": {"vi/C/female": "原表0//5按0/5录入"},
+  "languages": {
+    "en": [
+      {"code": "C", "name": "儿童", "male": {"existing": 2, "target": 15}, "female": {"existing": 6, "target": 15}},
+      {"code": "T", "name": "少年", "male": {"existing": 6, "target": 20}, "female": {"existing": 14, "target": 10}},
+      {"code": "Y", "name": "青年", "male": {"existing": 114, "target": 25}, "female": {"existing": 121, "target": 25}},
+      {"code": "M", "name": "中年", "male": {"existing": 8, "target": 135}, "female": {"existing": 3, "target": 135}},
+      {"code": "E", "name": "老年", "male": {"existing": 0, "target": 25}, "female": {"existing": 0, "target": 25}}
+    ],
+    "ja": [
+      {"code": "C", "name": "儿童", "male": {"existing": 0, "target": 25}, "female": {"existing": 0, "target": 20}},
+      {"code": "T", "name": "少年", "male": {"existing": 0, "target": 20}, "female": {"existing": 0, "target": 10}},
+      {"code": "Y", "name": "青年", "male": {"existing": 0, "target": 90}, "female": {"existing": 1, "target": 90}},
+      {"code": "M", "name": "中年", "male": {"existing": 0, "target": 120}, "female": {"existing": 0, "target": 120}},
+      {"code": "E", "name": "老年", "male": {"existing": 0, "target": 25}, "female": {"existing": 0, "target": 25}}
+    ],
+    "ko": [
+      {"code": "C", "name": "儿童", "male": {"existing": 1, "target": 25}, "female": {"existing": 2, "target": 20}},
+      {"code": "T", "name": "少年", "male": {"existing": 2, "target": 20}, "female": {"existing": 11, "target": 10}},
+      {"code": "Y", "name": "青年", "male": {"existing": 78, "target": 35}, "female": {"existing": 54, "target": 35}},
+      {"code": "M", "name": "中年", "male": {"existing": 14, "target": 115}, "female": {"existing": 10, "target": 115}},
+      {"code": "E", "name": "老年", "male": {"existing": 0, "target": 20}, "female": {"existing": 1, "target": 25}}
+    ],
+    "id": [
+      {"code": "C", "name": "儿童", "male": {"existing": 0, "target": 5}, "female": {"existing": 0, "target": 5}},
+      {"code": "T", "name": "少年", "male": {"existing": 0, "target": 0}, "female": {"existing": 0, "target": 0}},
+      {"code": "Y", "name": "青年", "male": {"existing": 35, "target": 30}, "female": {"existing": 0, "target": 30}},
+      {"code": "M", "name": "中年", "male": {"existing": 0, "target": 60}, "female": {"existing": 0, "target": 60}},
+      {"code": "E", "name": "老年", "male": {"existing": 0, "target": 10}, "female": {"existing": 0, "target": 10}}
+    ],
+    "pt": [
+      {"code": "C", "name": "儿童", "male": {"existing": 0, "target": 15}, "female": {"existing": 0, "target": 10}},
+      {"code": "T", "name": "少年", "male": {"existing": 0, "target": 15}, "female": {"existing": 0, "target": 0}},
+      {"code": "Y", "name": "青年", "male": {"existing": 97, "target": 0}, "female": {"existing": 1, "target": 0}},
+      {"code": "M", "name": "中年", "male": {"existing": 0, "target": 45}, "female": {"existing": 0, "target": 45}},
+      {"code": "E", "name": "老年", "male": {"existing": 0, "target": 10}, "female": {"existing": 0, "target": 15}}
+    ],
+    "es": [
+      {"code": "C", "name": "儿童", "male": {"existing": 0, "target": 10}, "female": {"existing": 0, "target": 0}},
+      {"code": "T", "name": "少年", "male": {"existing": 0, "target": 5}, "female": {"existing": 0, "target": 5}},
+      {"code": "Y", "name": "青年", "male": {"existing": 81, "target": 70}, "female": {"existing": 8, "target": 70}},
+      {"code": "M", "name": "中年", "male": {"existing": 0, "target": 60}, "female": {"existing": 0, "target": 60}},
+      {"code": "E", "name": "老年", "male": {"existing": 0, "target": 10}, "female": {"existing": 0, "target": 10}}
+    ],
+    "vi": [
+      {"code": "C", "name": "儿童", "male": {"existing": 0, "target": 10}, "female": {"existing": 0, "target": 5}},
+      {"code": "T", "name": "少年", "male": {"existing": 0, "target": 0}, "female": {"existing": 0, "target": 0}},
+      {"code": "Y", "name": "青年", "male": {"existing": 194, "target": 55}, "female": {"existing": 59, "target": 55}},
+      {"code": "M", "name": "中年", "male": {"existing": 0, "target": 55}, "female": {"existing": 0, "target": 55}},
+      {"code": "E", "name": "老年", "male": {"existing": 0, "target": 5}, "female": {"existing": 0, "target": 10}}
+    ],
+    "th": [
+      {"code": "C", "name": "儿童", "male": {"existing": 0, "target": 10}, "female": {"existing": 0, "target": 5}},
+      {"code": "T", "name": "少年", "male": {"existing": 0, "target": 0}, "female": {"existing": 0, "target": 0}},
+      {"code": "Y", "name": "青年", "male": {"existing": 361, "target": 25}, "female": {"existing": 97, "target": 25}},
+      {"code": "M", "name": "中年", "male": {"existing": 0, "target": 30}, "female": {"existing": 0, "target": 30}},
+      {"code": "E", "name": "老年", "male": {"existing": 0, "target": 10}, "female": {"existing": 0, "target": 10}}
+    ]
+  }
+}

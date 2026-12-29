@@ -1,0 +1,10 @@
+# 英语 LibriTTS 覆盖配置
+dataset: LibriTTS
+language: en
+
+stages:
+  s7:
+    mode: override         # 保留严格实测并放行
+  ref:
+    min_seconds: 60.0
+    max_seconds: null

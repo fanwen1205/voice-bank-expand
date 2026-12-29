@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#f7f8fa">
+  <meta name="description" content="音色库扩充工作台：总览、统一筛选规则与分语种进度。">
+  <title>Voice Bank · 音色扩充</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%231c6559'/%3E%3Cpath d='M9 14v4m5-9v14m5-17v20m5-13v6' stroke='%23fff' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="./style.css">
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <button id="nav-backdrop" class="nav-backdrop" aria-label="关闭导航" hidden></button>
+  <aside class="sidebar" id="sidebar" aria-label="工作台导航">
+    <a class="brand" href="#overview" aria-label="Voice Bank 总览">
+      <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+      <span>Voice Bank<small>音色扩充工作台</small></span>
+    </a>
+    <nav aria-label="主导航">
+      <a class="nav-link" data-route="overview" href="#overview"><span data-icon="grid"></span><span>总览</span></a>
+      <a class="nav-link" data-route="pipeline" href="#pipeline"><span data-icon="route"></span><span>筛选流程与规则</span></a>
+      <div class="nav-group">
+        <div class="nav-parent">
+          <a class="nav-link" data-route="languages" href="#languages"><span data-icon="globe"></span><span>语种情况</span></a>
+          <button id="language-toggle" class="nav-toggle" type="button" aria-label="收起语种列表" aria-controls="language-nav" aria-expanded="true"><span data-icon="chevron"></span></button>
+        </div>
+        <div id="language-nav" class="language-nav"></div>
+      </div>
+    </nav>
+  </aside>
+  <main>
+    <header class="topbar">
+      <div class="topbar-left"><button id="menu-toggle" class="icon-button menu-toggle" type="button" aria-label="打开导航" aria-controls="sidebar" aria-expanded="false"><span data-icon="menu"></span></button><span class="breadcrumb">工作台<span>/</span><strong id="breadcrumb-current">总览</strong></span></div>
+      <div class="top-actions"><span id="connection" class="connection">读取中</span><button id="refresh" class="button button-quiet" type="button"><span data-icon="refresh"></span><span>刷新</span></button></div>
+    </header>
+    <div class="content">
+      <div id="error" class="error-message" role="alert" hidden></div>
+      <div id="loading" class="loading-state" role="status"><span class="loading-dot"></span>正在读取筛选进度</div>
+      <section id="view-overview" class="view" aria-labelledby="overview-title" hidden>
+        <div class="page-heading"><div><span class="eyebrow">WORKSPACE OVERVIEW</span><h1 id="overview-title">音色扩充总览</h1><p class="page-subtitle">按各语种最终评测标准统计通过的音色</p></div><span class="subtle-badge"><span class="status-dot"></span><span id="overview-scope">8 个语种</span></span></div>
+        <div id="overview-hero" class="overview-hero"></div>
+        <div id="overview-expansion-progress" class="quota-progress-panel"></div>
+        <div class="section-heading"><h2>语种进度<span id="overview-language-count" class="heading-count">8</span></h2><a class="text-link" href="#languages">查看全部<span data-icon="arrow-right"></span></a></div>
+        <div class="panel table-scroll"><table class="language-table"><thead><tr><th>语种</th><th>原定目标</th><th>历史已有</th><th>还需补充</th><th>配额覆盖</th><th>最终评测通过</th><th><span class="sr-only">查看</span></th></tr></thead><tbody id="overview-languages"></tbody></table></div>
+        <details id="overview-quota-details" class="quota-details"><summary>年龄与性别配额<span data-icon="chevron"></span></summary><div id="overview-quota-breakdown"></div></details>
+        <div class="section-heading"><h2>已完成批次</h2><a class="text-link" href="#languages">查看全部语种<span data-icon="arrow-right"></span></a></div>
+        <div id="recent-batches" class="batch-grid"></div>
+      </section>
+      <section id="view-pipeline" class="view" aria-labelledby="pipeline-title" hidden>
+        <div class="page-heading"><div><span class="eyebrow">SCREENING STANDARD</span><h1 id="pipeline-title">筛选流程与规则</h1><p class="page-subtitle">从源音频检查到克隆评测的统一流程</p></div><button id="expand-all" class="button" type="button" aria-expanded="false"><span data-icon="expand"></span><span>展开全部</span></button></div>
+        <div class="pipeline-phases"><div><span>01</span><strong>音频质量</strong><small>S1 — S4</small></div><span data-icon="arrow-right"></span><div><span>02</span><strong>说话人与文本</strong><small>S5 — S9</small></div><span data-icon="arrow-right"></span><div><span>03</span><strong>参考音色</strong><small>S10 · REF</small></div><span data-icon="arrow-right"></span><div><span>04</span><strong>克隆评测</strong><small>S11</small></div></div>
+        <div id="rules-list" class="rules-list"></div>
+      </section>
+      <section id="view-languages" class="view" aria-labelledby="languages-title" hidden>
+        <div class="page-heading"><div><span class="eyebrow">LANGUAGE LIBRARY</span><h1 id="languages-title">语种情况</h1><p class="page-subtitle">各语种最终评测通过数与数据集进度</p></div><span class="subtle-badge" id="language-target-total"></span></div>
+        <div id="language-cards" class="language-cards"></div>
+      </section>
+      <section id="view-language" class="view" aria-labelledby="language-title" hidden>
+        <div class="page-heading"><div><a class="back-link" href="#languages"><span data-icon="arrow-left"></span>全部语种</a><h1 id="language-title">英语<span class="title-code">EN</span></h1><p id="language-subtitle" class="page-subtitle"></p></div><span id="language-status" class="subtle-badge"></span></div>
+        <div id="language-stats" class="stats-grid"></div>
+        <div id="dataset-tabs" class="dataset-tabs" role="tablist" aria-label="选择数据集"></div>
+        <div id="language-summary" role="tabpanel" aria-label="语种总览">
+          <div class="section-heading compact"><h2>年龄与性别配额</h2><span class="quota-legend"><i></i>红色表示数量已足够</span></div>
+          <div id="language-quota-table" class="panel table-scroll"></div>
+          <div id="language-expansion-progress" class="quota-progress-panel"></div>
+          <div class="section-heading"><h2>数据集进度</h2><span class="muted">选择数据集查看试听与筛选明细</span></div>
+          <div id="language-dataset-cards" class="dataset-overview-grid"></div>
+        </div>
+        <div id="dataset-workspace" role="tabpanel" aria-label="数据集明细" hidden>
+        <div class="dataset-context"><div><h2 id="dataset-title"></h2><p id="dataset-subtitle" class="muted"></p><span id="dataset-status"></span></div><aside class="batch-rule-notes" aria-labelledby="batch-notes-title"><h3 id="batch-notes-title">本批次规则备注</h3><div id="batch-notes"></div></aside></div>
+        <div class="language-tabs" role="tablist" aria-label="数据集内容"><button id="tab-voices" type="button" role="tab" aria-controls="language-voices" aria-selected="true" tabindex="0" data-language-tab="voices">音色试听<span id="language-voice-count"></span></button><button id="tab-progress" type="button" role="tab" aria-controls="language-progress" aria-selected="false" tabindex="-1" data-language-tab="progress">筛选情况</button><button id="tab-delivery" type="button" role="tab" aria-controls="language-delivery" aria-selected="false" tabindex="-1" data-language-tab="delivery" hidden>最终交付<span id="delivery-count"></span></button></div>
+        <div id="dataset-stats" class="dataset-statline"></div>
+        <p id="manual-admission" class="compact-note" hidden></p>
+        <div id="language-delivery" role="tabpanel" aria-labelledby="tab-delivery" hidden></div>
+        <div id="language-voices" role="tabpanel" aria-labelledby="tab-voices">
+          <div id="voice-access" class="panel" hidden></div>
+          <div id="voice-panel" class="panel">
+            <div class="voice-toolbar"><div id="voice-filters" class="segmented" role="group" aria-label="音色状态"><button type="button" data-filter="passed" aria-pressed="false" hidden>ASR 达标<span></span></button><button type="button" data-filter="rejected" aria-pressed="false" hidden>ASR 超限<span></span></button><button type="button" data-filter="pending" aria-pressed="false" hidden>ASR 待判<span></span></button><button type="button" data-filter="retained" class="selected" aria-pressed="true">时长达标<span id="retained-count"></span></button><button type="button" data-filter="removed" aria-pressed="false">时长不足<span id="removed-count"></span></button><button type="button" data-filter="all" aria-pressed="false">全部</button></div><p id="voice-gate-rule" class="compact-note" hidden></p><button id="export-voices" class="button button-quiet" type="button"><span data-icon="download"></span>导出清单</button></div>
+            <div class="search-toolbar"><label class="search"><span data-icon="search"></span><input id="search" type="search" placeholder="搜索说话人或音色 ID" aria-label="搜索说话人或音色 ID"></label><select id="sort" aria-label="音色排序"><option value="duration-desc">参考时长 ↓</option><option value="duration-asc">参考时长 ↑</option><option value="wer-asc">错误率 ↑</option><option value="wer-desc">错误率 ↓</option></select></div>
+            <div class="table-scroll"><table class="voice-table"><thead><tr><th>说话人 / 音色</th><th>批次</th><th id="voice-gender-heading">性别</th><th>参考时长</th><th id="metric-heading">汇总 WER</th><th id="voice-status-heading">状态</th><th id="admission-heading" hidden>人工入库</th><th>试听</th></tr></thead><tbody id="voice-rows"></tbody></table></div>
+            <div class="table-bottom"><span id="table-count"></span><div><button id="previous" class="icon-button" type="button" aria-label="上一页"><span data-icon="arrow-left"></span></button><span id="page-number"></span><button id="next" class="icon-button" type="button" aria-label="下一页"><span data-icon="arrow-right"></span></button></div></div>
+          </div>
+          <div id="voices-empty" class="empty-panel" hidden><span class="empty-icon" data-icon="wave"></span><h3>暂无参考音色</h3><p id="voices-empty-text">本数据集尚未生成参考音色</p><button id="show-progress" class="button" type="button">查看筛选情况<span data-icon="arrow-right"></span></button></div>
+          <p id="voice-note" class="compact-note">按参考音频实际时长筛选，克隆评测结果供入库复核。</p>
+        </div>
+        <div id="language-progress" role="tabpanel" aria-labelledby="tab-progress" hidden>
+          <div class="section-heading compact progress-heading"><div class="progress-heading-main">
+            <div class="progress-title-line"><h2>筛选流程</h2><div id="execution-order"></div></div>
+            <p class="progress-explanation">点击筛选环节可试听样例，查看本轮指标和每段实测值。</p>
+          </div><button id="export-stages" class="button button-quiet" type="button"><span data-icon="download"></span>导出进度</button></div>
+          <div id="dataset-progress" class="dataset-progress"></div></div>
+        </div>
+      </section>
+      <div id="updated" class="update-time"></div>
+    </div>
+  </main>
+  <dialog id="stage-dialog" aria-labelledby="audition-title">
+    <div class="audition-head"><div><p id="audition-dataset"></p><h2 id="audition-title"></h2></div><button type="button" id="close-audition" class="button" autofocus>关闭</button></div>
+    <div class="audition-content"><h3 id="audition-criteria-title">本轮判定指标</h3><div id="audition-criteria"></div>
+    <p id="audition-summary" class="sample-note" hidden></p><div id="audition-notes"></div><div id="audition-review"></div><div id="audition-groups"></div></div>
+  </dialog>
+  <dialog id="sentence-dialog" aria-labelledby="sentence-title">
+    <div class="audition-head"><div><p id="sentence-voice"></p><h2 id="sentence-title">S11 逐句结果</h2></div><button id="close-sentences" class="button" type="button" autofocus>关闭</button></div>
+    <div class="audition-content">
+      <p id="sentence-summary" class="sample-note"></p>
+      <div id="sentence-content"></div>
+    </div>
+  </dialog>
+</body>
+</html>

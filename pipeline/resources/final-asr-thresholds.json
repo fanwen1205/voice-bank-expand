@@ -1,0 +1,9 @@
+{
+  "en": {"metric": "wer", "max_error_rate": 0.0065},
+  "es": {"metric": "wer", "max_error_rate": 0.0155},
+  "pt": {"metric": "wer", "max_error_rate": 0.0300},
+  "id": {"metric": "wer", "max_error_rate": 0.0150},
+  "vi": {"metric": "wer", "max_error_rate": 0.0400},
+  "th": {"metric": "cer", "max_error_rate": 0.0150},
+  "ko": {"metric": "cer", "max_error_rate": 0.0150}
+}

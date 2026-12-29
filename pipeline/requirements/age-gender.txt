@@ -1,0 +1,5 @@
+# 已验证环境可沿用 S6 的 ASR Python 环境（参见 pipeline/configs/local.yaml.example）
+numpy==2.2.6
+safetensors==0.8.0
+torch==2.14.1
+transformers==4.57.6

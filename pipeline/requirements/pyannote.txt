@@ -1,0 +1,9 @@
+# 先按 README.md 的 S5 章节 安装或复用 CUDA torch/torchaudio。
+torch==2.8.0
+torchaudio==2.8.0
+torchcodec==0.7.0
+pyannote.audio==4.0.7
+numpy>=2.2,<3
+pyarrow>=14
+onnxruntime>=1.23,<2
+tqdm>=4.66

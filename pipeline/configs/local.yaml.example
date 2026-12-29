@@ -1,0 +1,20 @@
+# 复制本文件为 pipeline/configs/local.yaml（已在 .gitignore 中忽略）并按本机环境修改路径。
+envs:
+  basic: pipeline/.venv/bin/python
+  f5: pipeline/.venv/bin/python
+  yamnet: pipeline/.venv_yamnet/bin/python
+  dnsmos_gpu: pipeline/.venv_dnsmos_gpu/bin/python
+  pyannote: pipeline/.venv_pyannote/bin/python
+  ja_rate: pipeline/.venv_ja/bin/python
+  asr: /path/to/envs/asr/bin/python
+  speaker: /path/to/envs/speaker/bin/python
+  export: pipeline/.venv/bin/python
+  xvoice_root: /path/to/envs/x-voice
+  cuda_nvidia_root: ""
+
+# 可选：按本机路径覆盖模型权重目录或 S10 校准报告
+# models:
+#   asr: /path/to/Qwen3-ASR-1.7B
+# stages:
+#   s10:
+#     calibration: /path/to/calibration_report.json
