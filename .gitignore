@@ -34,3 +34,9 @@ docs/archive/
 dashboard-data.json
 /pipeline/resources/dashboard/voice_targets.json
 /pipeline/resources/evaluation/LibriTTS/SPEAKERS.txt
+
+# Portable voice bank: private paths, standalone environments and local artifacts
+/configs/local.yaml
+/.venv*/
+/voice_workspace/
+/managed_bank/

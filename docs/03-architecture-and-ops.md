@@ -35,7 +35,7 @@ FFmpeg 和 ffprobe 需要在 PATH 中，REF 依赖 `loudnorm`、`alimiter` 和�
 | `asr` | S6、S7 和 S11 独立识别，`asr.txt` | `Qwen3-ASR-1.7B`、`Qwen3-ForcedAligner-0.6B` 的配置和 safetensors。双识别还需 `faster-whisper-large-v3/model.bin`、分词器与配置 |
 | `ja_rate` | S8 日语，`japanese-rate.txt` | pyopenjtalk-plus 与 Sudachi 字典，先在目标机确认本地词典可用 |
 | `f5` | 沿用现有键名。用于 S8 英语/西语及 S11 MiniMax 客户端，默认与 basic 共用 | 西语还要可用的 eSpeak NG 动态库和西语语音。系统安装时 `xvoice_root` 留空。MiniMax 客户端使用 requests |
-| `speaker` | S10，`speaker.txt` 加可用的 WeSpeaker 源码或安装包 | `model/wespeaker_simamresnet100_ft/config.yaml` 和 `avg_model.pt`。需要能导入 `wespeaker.models.samresnet.SimAM_ResNet100_ASP` |
+| `speaker` | S10、S11 SIM，`speaker.txt`（含 Silero VAD） | `model/wespeaker_simamresnet100_ft/config.yaml` 和 `avg_model.pt`。模型推理代码随仓库提供 |
 | `omni` | S12，`omni.txt` | `model/Qwen3-Omni-30B-A3B-Instruct/` 的配置、分词器、特征提取器、`chat_template.json` 和完整 safetensors 权重 |
 | `export` | 导出与复核，默认与 basic 共用 | 需要读取本批次的 REF、S11、S12 全部验收文件和正式输出目录 |
 
@@ -49,10 +49,10 @@ python3 -m venv pipeline/.venv_asr
 pipeline/.venv_asr/bin/python -m pip install -r pipeline/requirements/asr.txt
 ```
 
-S10 的 WeSpeaker 实现需另行准备。将兼容的本地源码安装到 `envs.speaker` 指向的环境后，执行导入测试。S12 也应在下载大模型前先确认组件存在。
+S10、S11 和独立查重共用仓库内的 WeSpeaker 推理代码。按 speaker.txt 安装后可执行导入测试。S12 也应在下载大模型前先确认组件存在。
 
 ```bash
-pipeline/.venv_speaker/bin/python -c 'from wespeaker.models.samresnet import SimAM_ResNet100_ASP'
+pipeline/.venv_speaker/bin/python -c 'from pipeline.src.shared.wespeaker.samresnet import SimAM_ResNet100_ASP'
 pipeline/.venv_omni/bin/python -c 'from transformers import Qwen3OmniMoeConfig, Qwen3OmniMoeThinkerForConditionalGeneration'
 ```
 
@@ -67,7 +67,7 @@ pipeline/.venv_omni/bin/python -c 'from transformers import Qwen3OmniMoeConfig, 
 | S1–S4 | [stages/s1_basic_check.py](../pipeline/src/stages/s1_basic_check.py) · [s2_vad.py](../pipeline/src/stages/s2_vad.py) · [s3_yamnet.py](../pipeline/src/stages/s3_yamnet.py) · [s4_dnsmos.py](../pipeline/src/stages/s4_dnsmos.py) | 规格、VAD、YAMNet、DNSMOS（CPU/CUDA） |
 | S5–S9 | [stages/s5_diarize.py](../pipeline/src/stages/s5_diarize.py) · [s6_asr.py](../pipeline/src/stages/s6_asr.py) · [s6_dual_asr.py](../pipeline/src/stages/s6_dual_asr.py) · [s6_asr_parallel.py](../pipeline/src/stages/s6_asr_parallel.py) · [s7_boundaries.py](../pipeline/src/stages/s7_boundaries.py) · [s8_speech_rate.py](../pipeline/src/stages/s8_speech_rate.py) · [s9_text_dedup.py](../pipeline/src/stages/s9_text_dedup.py) | 单人检测、原文 ASR、通用双识别 ASR、对齐边界、语速、去重 |
 | S10 / REF | [stages/s10_speaker_consistency.py](../pipeline/src/stages/s10_speaker_consistency.py) · [s10_label_calibration.py](../pipeline/src/stages/s10_label_calibration.py) · [s10_calibrate_threshold.py](../pipeline/src/stages/s10_calibrate_threshold.py) · [reference_loudness.py](../pipeline/src/stages/reference_loudness.py) · [reference_duration_filter.py](../pipeline/src/stages/reference_duration_filter.py) | 声纹核验与阈值校准、EBU R128 逐段响度对齐、采样数时长验收 |
-| S11 / S12 | [stages/s11_clone_intelligibility.py](../pipeline/src/stages/s11_clone_intelligibility.py) · [s11_minimax.py](../pipeline/src/stages/s11_minimax.py) · [final_asr_gate.py](../pipeline/src/stages/final_asr_gate.py) · [s12_qwen_omni.py](../pipeline/src/stages/s12_qwen_omni.py) · [export_final.py](../pipeline/src/stages/export_final.py) | 评测计划组装、全语种 MiniMax `speech-2.8-hd` 克隆、整音色判定、Qwen3-Omni 标注与导出 |
+| S11 / S12 | [stages/s11_clone_intelligibility.py](../pipeline/src/stages/s11_clone_intelligibility.py) · [s11_minimax.py](../pipeline/src/stages/s11_minimax.py) · [s11_similarity.py](../pipeline/src/stages/s11_similarity.py) · [final_asr_gate.py](../pipeline/src/stages/final_asr_gate.py) · [s12_qwen_omni.py](../pipeline/src/stages/s12_qwen_omni.py) · [export_final.py](../pipeline/src/stages/export_final.py) | 评测计划组装、全语种 MiniMax `speech-2.8-hd` 克隆、整音色判定、Qwen3-Omni 标注与导出 |
 | 实时看板 | [dashboard/server.py](../dashboard/server.py) · [dashboard/snapshot.py](../dashboard/snapshot.py) | 根目录独立只读服务和快照聚合 |
 
 ---

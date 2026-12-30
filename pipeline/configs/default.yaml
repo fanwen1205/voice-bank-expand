@@ -99,6 +99,9 @@ stages:
     model: speech-2.8-hd
     count: 50
     max_clip_error_rate: 0.05  # 单句诊断线
+    min_sim_mean: null        # 校准前只统计，完整性仍强制校验
+    max_sim_std: null
+    min_sim_bottom5_mean: null
     asr_batch_size: 16
     workers: 4
     directory: s11_clone_minimax

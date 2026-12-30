@@ -79,6 +79,11 @@ def validate_config(cfg):
                 continue
             if key in {"enabled", "within_groups_only", "es_syllables_per_second"}:
                 continue
+            if key in {"min_sim_mean", "max_sim_std", "min_sim_bottom5_mean"}:
+                lower = 0 if key == "max_sim_std" else -1
+                if value is not None and (type(value) not in (float, int) or not lower <= value <= 1):
+                    raise ValueError(f"{field} 须为空或在 [{lower},1] 内")
+                continue
             if value is None and key in {"threshold", "cluster_threshold", "max_seconds"}:
                 continue
             if type(value) not in (int, float) or not math.isfinite(value):
@@ -207,10 +212,11 @@ def check_runtime(cfg, plan, selected, *, parquet=False):
         "s7": ["tqdm", "qwen_asr", "torch"],
         "s8": ["tqdm"],
         "s9": ["tqdm"],
-        "s10": ["tqdm", "torch", "torchaudio", "wespeaker", "yaml"],
+        "s10": ["tqdm", "torch", "torchaudio", "yaml"],
         "s11_prepare": ["tqdm"],
         "ref": ["tqdm"],
         "s11_minimax": ["requests"],
+        "s11_sim": ["torch", "torchaudio", "silero_vad", "yaml", "tqdm"],
         "s11_score": ["tqdm", "torch", "qwen_asr", "jiwer"],
         "s12": ["torch", "transformers", "accelerate"],
     }
@@ -227,6 +233,7 @@ def check_runtime(cfg, plan, selected, *, parquet=False):
         "s6": ("asr", ["config.json", "*.safetensors"]),
         "s7": ("aligner", ["config.json", "*.safetensors"]),
         "s10": ("speaker", ["config.yaml", "avg_model.pt"]),
+        "s11_sim": ("speaker", ["config.yaml", "avg_model.pt"]),
         "s11_score": ("asr", ["config.json", "*.safetensors"]),
         "s12": ("omni", ["config.json", "chat_template.json", "*.safetensors"]),
     }

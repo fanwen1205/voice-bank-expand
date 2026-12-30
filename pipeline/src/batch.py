@@ -132,6 +132,12 @@ def receipt(batch, config, sid, prior):
         files = [stage / name for name in ("voices_evaluated.jsonl", "clips_results.jsonl", "summary.json")]
         summary = load(files[-1])
         counts = {k: summary[k] for k in ("voices", "complete_voices", "scored_clips", "requested_clips")}
+    elif sid == "s11_sim":
+        files = [stage / "similarity" / name for name in ("clips.jsonl", "voices.csv", "summary.json")]
+        summary = load(files[-1])
+        if not summary["complete"] or summary["scored_clips"] != 50 * prior["ref"]["passed"]:
+            raise ValueError("Incomplete S11 similarity scores")
+        counts = {k: summary[k] for k in ("voices", "scored_clips")}
     elif sid == "s11_gate":
         files = [
             stage / "final_asr_gate.json",

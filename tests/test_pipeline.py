@@ -220,6 +220,11 @@ class Pipeline(unittest.TestCase):
         ):
             self.stack.enter_context(patch.object(owner, key, return_value=AcousticModel(predict)))
 
+        sim = "pipeline.src.stages.s11_similarity."
+        self.stack.enter_context(patch(sim + "load_models", return_value=(None, None)))
+        self.stack.enter_context(patch(sim + "reference", return_value=np.array([1., 0.])))
+        self.stack.enter_context(patch(sim + "generated_vector", return_value=np.array([0.8, 0.6])))
+
         def mock_asr(path, *args):
             self.assertEqual(Path(path), self.root / "custom/asr")
             utterances = (
@@ -369,6 +374,22 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(self.api.call_count, 52)
         self.assertEqual(self.asr.call_count, 2)
         self.assertEqual(catalog, delivery.read_csv(final / delivery.CATALOG))
+        self.assertEqual(gate.evaluate(self.stage)[1][0]["sim_mean"], 0.8)
+        config_file = self.batch / "pipeline_config.json"
+        config = read(config_file)
+        config["stages"]["s11"]["min_sim_mean"] = .81
+        store_json(config_file, config)
+        decision = gate.evaluate(self.stage)[1][0]
+        self.assertEqual((decision["asr_decision"], decision["sim_pass"], decision["decision"]),
+                         ("passed", False, "rejected"))
+        config["stages"]["s11"]["min_sim_mean"] = None
+        store_json(config_file, config)
+        sim_file = self.stage / "similarity/clips.jsonl"
+        contents = sim_file.read_bytes()
+        sim_file.write_bytes(b"")
+        with self.assertRaisesRegex(ValueError, "SIM"):
+            gate.evaluate(self.stage)
+        sim_file.write_bytes(contents)
         generated = self.stage / "generated" / voice["voice_id"]
         wav = next(generated.glob("*.wav"))
         original = wav.read_bytes()

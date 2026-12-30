@@ -1,6 +1,29 @@
 # Voice Bank Expand
 
-从语音数据集中筛出可用于音色评测的完整片段，按说话人组装参考 WAV，经过可懂度评测和听感标注后交付音色清单、转写与音频。
+从语音数据集中筛出可用于音色评测的完整片段，按说话人组装参考 WAV，经过可懂度、音色还原度与稳定性评测及听感标注后交付音色清单、转写与音频。
+
+## 直接用音频路径查重、入库
+
+已有参考音频时可跳过 S0–S12。支持递归目录、单个音频、CSV、TXT 和 JSONL。默认 CPU 运行，只比较新音色与已有库。详见[音色查重和入库指南](docs/05-voice-dedup.md)。
+
+```bash
+# Linux，Python 3.10–3.12，FFmpeg，venv 或 uv
+bash scripts/setup.sh dedup
+source .venv-dedup/bin/activate
+python run.py models download
+
+# 在 configs/local.yaml 中填写 paths.new_voices
+python run.py check
+python run.py index --side new
+
+# 拿到对方音频后填写 paths.existing_voices
+python run.py dedup
+python run.py dashboard
+```
+
+默认先出报告，不修改原库。声纹索引持久化，更新时按音频内容增量提取。未校准时，用报告目录里的 `review.csv` 填写人工决定，再运行 `python run.py import --approvals <复核表路径>`。首次创建空库的选项和自动导入规则见指南。
+
+## 从原始语料筛选音色
 
 ![多语种音色筛选主流程](docs/assets/pipeline-flow.svg)
 

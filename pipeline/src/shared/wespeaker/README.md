@@ -1,0 +1,1 @@
+Inference subset of [WeSpeaker](https://github.com/wenet-e2e/wespeaker/tree/9fecd6cb4f47475d01761d87c826298dff4ef18c/wespeaker/models), Apache-2.0. Only SimAM ResNet100 and ASP are retained, with a relative import. Model weights are not included.

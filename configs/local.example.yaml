@@ -1,0 +1,15 @@
+# 路径相对于这个 YAML 文件，也可填写绝对路径。空值表示未提供。
+paths:
+  existing_voices: null   # 只读已有库，目录、音频文件或 CSV/TXT/JSONL
+  new_voices: null        # 只读新增音色，格式同上
+  workspace: ../voice_workspace
+  voice_bank: ../managed_bank
+  models: ../model/wespeaker_simamresnet100_ft
+runtime:
+  device: cpu             # cuda 时还需显式指定物理卡号
+  gpu_ids: []
+dedup:
+  top_k: 5
+  review_threshold: null     # 未校准时只报告，不自动放行
+  duplicate_threshold: null  # 可选，必须高于 review_threshold
+  min_window_similarity: 0.70  # 沿用 S10 默认值，低于此值的样本需复核

@@ -41,7 +41,7 @@ LOCAL_CONFIG = ROOT / "pipeline/configs/local.yaml"
 STAGE_ORDER = (
     "s1", "s2", "s3", "s4", "s5",
     "s6", "s7", "s8", "s9", "s10",
-    "s11_prepare", "ref", "s11_minimax", "s11_score", "s11_gate",
+    "s11_prepare", "ref", "s11_minimax", "s11_score", "s11_sim", "s11_gate",
     "s12", "export",
 )
 
@@ -426,7 +426,7 @@ def build_stage_plan(cfg: dict, batch: Path, gpu: str | None) -> dict[str, dict]
         "env": {},
     }
 
-    # S11: 准备评测计划 -> MiniMax 合成 -> Qwen3-ASR 评分 -> 整音色门槛判定
+    # S11: 准备评测计划 -> MiniMax 合成 -> Qwen3-ASR 评分 -> REF SIM -> 整音色门槛判定
     c = st["s11"]
     plan["s11_prepare"] = {
         "title": "S11 组装参考音频并生成 50 句评测计划",
@@ -468,8 +468,17 @@ def build_stage_plan(cfg: dict, batch: Path, gpu: str | None) -> dict[str, dict]
         ],
         "env": gpu_env(),
     }
+    plan["s11_sim"] = {
+        "title": "S11 逐句参考音色相似度与稳定性",
+        "cmd": [
+            _abs(envs["speaker"]), "-B", "-m", "pipeline.src.stages.s11_similarity",
+            "--stage", str(s11_dir), "--model", _abs(models["speaker"]),
+            "--device", st["s10"]["device"],
+        ],
+        "env": gpu_env(),
+    }
     plan["s11_gate"] = {
-        "title": f"S11 整音色累计 {c['metric'].upper()} ≤ {c['max_voice_error_rate']*100:.2f}% 判定",
+        "title": f"S11 整音色累计 {c['metric'].upper()} ≤ {c['max_voice_error_rate']*100:.2f}% 与音色相似度判定",
         "action": "write_threshold_and_run",
         "threshold_file": batch / "final-asr-threshold.json",
         "threshold_payload": {

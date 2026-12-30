@@ -1,5 +1,6 @@
-"""Apply each language's inclusive voice-level gate to complete formal S11 scores."""
+"""Verify ASR and reference similarity before applying the voice-level S11 gate."""
 import argparse
+from pipeline.src.stages.s11_similarity import passes_sim, verified_statistics, FIELDS
 import csv
 from pipeline.src.shared.locking import directory_lock
 import hashlib
@@ -121,6 +122,8 @@ def evaluate(stage, *, empty_language=None):
     observed = summary.get("by_language",{}).get(lang,{}).get("metric")
     if observed and observed.lower() != metric:
         raise ValueError(f"Expected {metric} for {lang}; S11 ledger reports {observed}")
+    sim_enabled = config is not None and "min_sim_mean" in config["stages"]["s11"]
+    audio_hashes = {}
     totals = defaultdict(Counter)
     seen = set()
     for row in ledger(stage/"clips_results.jsonl"):
@@ -139,13 +142,14 @@ def evaluate(stage, *, empty_language=None):
             if uid not in expected or row.get("score_version") != summary["score_version"]:
                 raise ValueError(f"{uid} 未绑定本次评分版本")
             v, item, receipts = expected[uid]
-            verify_generated(stage, v, item, receipts, score=row)
+            audio_hashes[uid] = verify_generated(stage, v, item, receipts, score=row)
         if row["metric"] != metric or any(type(row[k]) is not int or row[k] < 0 for k in COUNTS):
             raise ValueError(f"Invalid {metric} edit counts for {uid}")
         t = totals[voice]
         t["scored"] += 1
         for key in COUNTS:
             t[key] += row[key]
+    stats = verified_statistics(stage, expected, audio_hashes) if sim_enabled else {}
     records = []
     for voice in sorted(targets):
         result = evaluated.get(voice,{})
@@ -164,12 +168,21 @@ def evaluate(stage, *, empty_language=None):
             rate = errors / units
         records.append(dict(source_voice_id=voice,metric=metric, reference_units=units,total_errors=errors,
                             error_rate=rate,max_error_rate=limit,decision=decision))
+        if sim_enabled:
+            passed = passes_sim(stats[voice], s11)
+            enabled = any(s11[k] is not None for k in ("min_sim_mean", "max_sim_std", "min_sim_bottom5_mean"))
+            records[-1].update(stats[voice], asr_decision=decision, sim_pass=passed if enabled else None)
+            if decision == "passed" and not passed:
+                records[-1]["decision"] = "rejected"
     counts = Counter(r["decision"] for r in records)
     sources = {p.name:digest(p) for p in [stage/"voices_evaluated.jsonl",stage/"clips_results.jsonl",*files]}
     summary = dict(language=lang,metric=metric,max_error_rate=limit,comparison="<=",voices=len(targets),
                    evaluated=counts["passed"]+counts["rejected"],passed=counts["passed"],rejected=counts["rejected"],
                    pending=counts["pending"],status="pending" if counts["pending"] else "complete",
                    policy_sha256=digest(policy_path),source_sha256=sources)
+    if sim_enabled:
+        sources["similarity/summary.json"] = digest(stage/"similarity/summary.json")
+        summary["sim_policy"] = {k: s11[k] for k in ("min_sim_mean", "max_sim_std", "min_sim_bottom5_mean")}
     return summary, records
 
 
@@ -182,7 +195,8 @@ def publish(stage, *, empty_language=None):
         with TemporaryDirectory(dir=stage,prefix=".final-asr-") as tmp:
             table = Path(tmp)/"final_asr_voices.csv"
             with table.open("w",encoding="utf-8",newline="") as stream:
-                writer=csv.DictWriter(stream,COLUMNS)
+                extra = [*FIELDS, "asr_decision", "sim_pass"] if "sim_policy" in summary else []
+                writer=csv.DictWriter(stream,COLUMNS + extra)
                 writer.writeheader()
                 writer.writerows(records)
             summary["decisions_sha256"] = digest(table)

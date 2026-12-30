@@ -143,9 +143,9 @@
   <rect class="card-accent" x="510" y="370" width="206" height="82"/>
   <rect class="badge" x="520" y="379" width="30" height="16"/>
   <text x="535" y="391" text-anchor="middle" class="badge-text">S11</text>
-  <text x="556" y="391" class="node-title">50 句克隆可懂度</text>
-  <text x="520" y="413" class="node-sub">MiniMax 克隆 50 句 + 独立 ASR</text>
-  <text x="520" y="433" class="node-sub">整音色累计 WER/CER 过线</text>
+  <text x="556" y="391" class="node-title">可懂度与音色稳定性</text>
+  <text x="520" y="413" class="node-sub">MiniMax 50 句 · ASR + REF SIM</text>
+  <text x="520" y="433" class="node-sub">累计错误率 · 均值 / 波动 / 尾部</text>
 
   <line class="arrow-accent" x1="716" y1="411" x2="742" y2="411" marker-end="url(#ah-accent)"/>
 

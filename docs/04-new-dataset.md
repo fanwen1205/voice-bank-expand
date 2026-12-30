@@ -143,7 +143,7 @@ S10 默认限制单批候选比较对数为 1,000,000。10,000 条无标签候�
 "$PY" -m pipeline.src.stages.export_final --batch "$B" --verify-only
 ```
 
-`s11_score` 会实际执行识别与汇总。`s11_gate` 按[语种门槛](01-pipeline-overview.md)累计编辑错误数和参考单位后判断。短于 50 句的诊断、缺失回执、音频变化、缺失门槛或评分未完成不能进入正式标注。S12 需要明确一张可用 GPU。听感标签是模型估计，不能作为真实年龄或身份认定。
+`s11_score` 会实际执行识别与汇总。`s11_sim` 使用 S10 的设备和模型，为每个音色计算 50 个 REF SIM，在阶段目录的 `similarity/` 下写入逐句 `clips.jsonl`、音色汇总 `voices.csv` 和 `summary.json`。`s11_gate` 联合校验已配置的 SIM 门槛，并按[语种门槛](01-pipeline-overview.md)累计编辑错误数和参考单位后判断。短于 50 句的诊断、缺失回执、音频变化、缺失门槛或评分未完成不能进入正式标注。S12 需要明确一张可用 GPU。听感标签是模型估计，不能作为真实年龄或身份认定。
 
 `export` 在 `final/english/MySpeech/` 下合并发布，并自动复核。新数据集未登记简称时会按数据集名生成稳定简称。已有正式 ID 不需要重编。自定义简称应在首次发布前写入 [dataset-abbreviations.json](../pipeline/resources/dataset-abbreviations.json)。同一简称采用四位序号，单语种、单数据集最多 9,999 个编号。多批共用输出目录，跨批身份或内容去重仍需单独核查。
 
@@ -156,3 +156,12 @@ S10 默认限制单批候选比较对数为 1,000,000。10,000 条无标签候�
 - 旧版批次缺少新版执行凭证，不能从中间阶段直接接续。可以核对并复制旧版合规的 S0 清单到新批次，重新从 S1 开始。更换主机时请重新导入路径并核验权重。
 - 如果所有输入都被判为执行错误，runner 会报错。若质量筛选后确实无可用片段，后续结果可以为空。先看最早出现 0 条的阶段，检查 `review.jsonl`、`errors.jsonl` 或 `results.jsonl` 中的原因，再决定是否调整规则。
 - 每次只改一项关键策略，在有代表性的小批次上对照通过量、误选和损失。通过率本身无法衡量同人纯度或可懂度。
+
+### 历史音频只读回测
+
+使用 speaker 环境，指定包含 plan.json、clips_results.jsonl 和 generated/ 的旧 S11 目录。输出必须是新的独立目录。可追加 `--voice-ids ID1 ID2` 指定子集。历史模式核对计划中的 REF 哈希、ASR 逐句哈希和文本，不发起合成，不产生正式通过凭据。
+
+```bash
+CUDA_VISIBLE_DEVICES='' "$SPEAKER_PY" -m pipeline.src.stages.s11_similarity \
+  --stage "$OLD_S11" --history-output "$NEW_REPORT" --device cpu
+```
