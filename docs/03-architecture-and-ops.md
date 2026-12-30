@@ -82,7 +82,7 @@ TORCH_DISABLE_NATIVE_JIT=1 "$PY" run.py screen --config "$CFG" --batch "$B" \
 | S10 / REF | [stages/s10_speaker_consistency.py](../pipeline/src/stages/s10_speaker_consistency.py) · [s10_label_calibration.py](../pipeline/src/stages/s10_label_calibration.py) · [s10_calibrate_threshold.py](../pipeline/src/stages/s10_calibrate_threshold.py) · [reference_loudness.py](../pipeline/src/stages/reference_loudness.py) · [reference_duration_filter.py](../pipeline/src/stages/reference_duration_filter.py) | 声纹核验与阈值校准、EBU R128 逐段响度对齐、采样数时长验收 |
 | S11 / S12 | [stages/s11_clone_intelligibility.py](../pipeline/src/stages/s11_clone_intelligibility.py) · [s11_minimax.py](../pipeline/src/stages/s11_minimax.py) · [s11_similarity.py](../pipeline/src/stages/s11_similarity.py) · [final_asr_gate.py](../pipeline/src/stages/final_asr_gate.py) · [s12_qwen_omni.py](../pipeline/src/stages/s12_qwen_omni.py) · [export_final.py](../pipeline/src/stages/export_final.py) | 评测计划组装、全语种 MiniMax `speech-2.8-hd` 克隆、整音色判定、Qwen3-Omni 标注与导出 |
 | 实时看板 | [dashboard/server.py](../dashboard/server.py) · [dashboard/snapshot.py](../dashboard/snapshot.py) | 根目录独立只读服务和快照聚合 |
-| 独立查重与归档 | [run.py](../run.py) · [voice_dedup](../voice_dedup) · [voice_bank/store.py](../voice_bank/store.py) | 音频扫描、声纹索引、检索、复核和追加归档 |
+| 独立查重 | [run.py](../run.py) · [voice_dedup](../voice_dedup) | 只读扫描两侧音频，缓存声纹，检索匹配并生成试听报告 |
 | 共享声纹模块 | [shared/speaker.py](../pipeline/src/shared/speaker.py) · [WeSpeaker 来源及许可](../pipeline/src/shared/wespeaker/README.md) | S10、S11 SIM 和查重共用声纹模型，各自的分窗和判断规则见对应指南 |
 
 ---

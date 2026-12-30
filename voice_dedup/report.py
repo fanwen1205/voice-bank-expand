@@ -2,11 +2,10 @@
 from collections import Counter
 import csv
 from html import escape
-from pathlib import Path
 from pipeline.src.shared.common import store_json
 from .index import resolve, flagged
 
-LABEL = {"passed": "通过", "unrated": "未设阈值", "exact": "同文件", "review": "待复核",
+LABEL = {"passed": "低于复核线", "unrated": "未设阈值", "exact": "同文件", "review": "待复核",
          "suspected": "高度疑似", "incomplete": "底库不完整", "invalid": "音频异常",
          "empty_bank": "空库"}
 REVIEWABLE = {"suspected", "review", "unrated"}
@@ -30,9 +29,9 @@ def player(row, cfg):
     return f'<div><a href="{url}">{name}</a><audio controls preload="none" src="{url}"></audio></div>'
 
 
-def write_report(folder, cfg, new, banks, results, extracted):
+def write_report(folder, cfg, new, existing, results, extracted):
     folder.mkdir(parents=True, exist_ok=False)
-    refs = [r for bank in banks for r in bank.rows]
+    refs = existing.rows if existing is not None else []
     errors = [r for r in refs + new.rows if flagged(r, cfg)]
     summary = dict(counts=dict(Counter(r["status"] for r in results)), new=len(new.rows),
                    references=len(refs), usable_references=sum(not flagged(r, cfg) for r in refs),
@@ -43,11 +42,11 @@ def write_report(folder, cfg, new, banks, results, extracted):
     table(folder/"errors.csv", ["source", "path", "reason", "min_window_sim"],
           ((r["source"], r["path"], r.get("error", "low_window_similarity"), r.get("min_window_sim"))
            for r in errors))
-    cols = ["new_path", "status", "max_sim", "source", "matched_path", "sha256", "token", "decision"]
+    cols = ["new_path", "status", "max_sim", "source", "matched_path", "sha256"]
     def record(x):
         ref = x["exact"] or (x["hits"][0][0] if x["hits"] else {})
         return [x["row"]["path"], x["status"], x["best"], ref.get("source"), ref.get("path"),
-                x["row"].get("sha256"), x["token"], ""]
+                x["row"].get("sha256")]
     for name, statuses in (("results", LABEL), ("review", REVIEWABLE), ("duplicates", {"exact", "suspected"})):
         table(folder/(name+".csv"), cols, (record(x) for x in results if x["status"] in statuses))
     for name in ("top_matches", "candidates"):
@@ -57,15 +56,15 @@ def write_report(folder, cfg, new, banks, results, extracted):
                if (rank <= cfg.top_k if name == "top_matches" else cfg.review is not None and sim >= cfg.review)))
     with (folder/"report.html").open("w", encoding="utf-8") as f:
         f.write("""<!doctype html><html lang="zh"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>音色入库复核</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>音色查重报告</title>
 <style>body{font:15px/1.6 system-ui,sans-serif;background:#f3f6f6;color:#173943;margin:3% auto;max-width:1040px;padding:0 18px}
 article{background:white;padding:14px 20px;margin:12px 0;border-radius:10px}summary{cursor:pointer}
 div{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}audio{height:36px}
 a{color:#086b74;overflow-wrap:anywhere}b{color:#8a441b}input,select{padding:8px;margin:4px}small{color:#536573}
-</style><h1>入库前音色复核</h1>""")
+</style><h1>音色查重报告</h1>""")
         f.write(f'<p>新增 {len(results)} 条　·　可用底库 {summary["usable_references"]} / {len(refs)} 条'
                 f'　·　每条展示前 {cfg.top_k} 个匹配</p>')
-        f.write('<p>未设阈值时仅供复核。相似度不能单独确认说话人身份。请在 review.csv 的 decision 列填写 approve 或 reject。</p>')
+        f.write('<p>只比较新增音色与已有库。展开“对比试听”核对匹配结果，相似度不能单独确认说话人身份。</p>')
         f.write('<input id="q" placeholder="搜索音频路径"><select id="s"><option value="">全部结果</option>')
         for status, count in summary["counts"].items():
             f.write(f'<option value="{status}">{LABEL[status]} · {count}</option>')

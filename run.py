@@ -1,14 +1,13 @@
-"""Portable command line for screening, reference search and managed import."""
+"""Portable command line for screening and read-only voice similarity search."""
 import argparse
-from contextlib import ExitStack
 from datetime import datetime, timezone
 import json
 from pathlib import Path
 import shutil
 import sys
+import tempfile
 import uuid
 
-from pipeline.src.shared.common import store_json
 from pipeline.src.shared.locking import directory_lock
 from voice_dedup.config import DEFAULT, load_config, set_devices
 
@@ -21,7 +20,6 @@ def check(cfg):
     from voice_dedup.scan import scan
     from voice_dedup.embedding import fingerprint
     from voice_dedup.models import FILES
-    from voice_bank.store import records
     import torch
     import torchaudio
     import silero_vad
@@ -30,28 +28,25 @@ def check(cfg):
     if cfg.gpu_ids and torch.cuda.device_count() != len(cfg.gpu_ids):
         raise ValueError("指定的 GPU 不可见")
     key, spec = fingerprint(cfg.model)
-    for dest in (cfg.work, cfg.bank):
-        import tempfile
-        parent = next(p for p in (dest, *dest.parents) if p.exists())
-        with tempfile.TemporaryDirectory(dir=parent):
-            pass
+    parent = next(p for p in (cfg.work, *cfg.work.parents) if p.exists())
+    with tempfile.TemporaryDirectory(dir=parent):
+        pass
     show(dict(existing=len(scan(cfg.existing)) if cfg.existing else None,
-              new=len(scan(cfg.new)) if cfg.new else None, managed=len(records(cfg.bank)),
+              new=len(scan(cfg.new)) if cfg.new else None,
               fingerprint=key, official_weights=(spec["weights"] == FILES["avg_model.pt"]
                                                  and spec["config"] == FILES["config.yaml"]),
               gpu_ids=cfg.gpu_ids, ffmpeg=spec["ffmpeg"]))
 
 
 def execute(cfg, args):
-    from voice_bank.store import records, managed_index, select, publish, recover
     from voice_dedup.embedding import Cache
-    from voice_dedup.index import Index, build, verify_inputs
+    from voice_dedup.index import Index, build
     from voice_dedup.report import write_report
     from voice_dedup.search import search
     cmd = args.command
     indexes = cfg.work/"indexes"
     if cmd == "stats":
-        result = {"managed": len(records(cfg.bank))}
+        result = {}
         for kind in ("existing", "new"):
             if (indexes/kind).is_dir():
                 idx = Index.load(indexes/kind)
@@ -59,26 +54,13 @@ def execute(cfg, args):
         show(result)
         return
     cfg.work.mkdir(parents=True, exist_ok=True)
-    write = cmd in ("import", "dedup-import")
-    with ExitStack() as stack:
-        stack.enter_context(directory_lock(cfg.work))
-        if write:
-            cfg.bank.mkdir(parents=True, exist_ok=True)
-        if cfg.bank.is_dir():
-            stack.enter_context(directory_lock(cfg.bank))
-        if cmd == "recover":
-            recover(cfg.bank)
-            show({"recovered": len(records(cfg.bank))})
-            return
+    with directory_lock(cfg.work):
         if cmd == "compare":
+            for side in ("existing", "new"):
+                if not (indexes/side/"index_info.json").is_file():
+                    raise ValueError(f"缺少 {side} 索引，请先运行 index --side {side}")
+            existing = Index.load(indexes/"existing")
             new = Index.load(indexes/"new")
-            banks = []
-            if cfg.existing or (indexes/"existing").exists():
-                banks.append(Index.load(indexes/"existing"))
-            if records(cfg.bank):
-                banks.append(Index.load(cfg.bank))
-            if not banks:
-                raise ValueError("没有已有库快照或受管声纹库，请先建库")
             extracted = 0
         else:
             cache = Cache(cfg)
@@ -93,33 +75,17 @@ def execute(cfg, args):
                     counts[kind] = dict(files=len(index.rows), indexed=len(index.vectors))
                 show(dict(indexes=counts, extracted=cache.extracted))
                 return
-            items = records(cfg.bank)
-            if write and not cfg.existing and not items and not args.bootstrap:
-                raise ValueError("没有已有库，仅初始化空库时可显式使用 --bootstrap")
-            if write and args.bootstrap and (items or cfg.existing):
-                raise ValueError("--bootstrap 仅适用于首次创建空库")
-            banks = []
+            existing = None
             if cfg.existing:
-                old = build("existing", cfg, cache)
-                old.save(indexes/"existing")
-                banks.append(old)
-            managed = managed_index(cfg, cache, items)
-            if items:
-                banks.append(managed)
+                existing = build("existing", cfg, cache)
+                existing.save(indexes/"existing")
             new = build("new", cfg, cache)
             new.save(indexes/"new")
             extracted = cache.extracted
-        results = search(new, banks, cfg)
+        results = search(new, existing, cfg)
         run = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ_") + uuid.uuid4().hex[:10]
         folder = cfg.work/"runs"/run
-        summary = write_report(folder, cfg, new, banks, results, extracted)
-        if write:
-            chosen = select(results, args.approvals, args.bootstrap)
-            if chosen:
-                verify_inputs(cfg, [*banks, new])
-            added = publish(cfg, items, managed, new, chosen, run)
-            store_json(folder/"import.json", added)
-            summary["imported"] = len(added)
+        summary = write_report(folder, cfg, new, existing, results, extracted)
         show(dict(summary, report=str(folder/"report.html")))
 
 
@@ -131,10 +97,9 @@ def main(argv):
     sub = parser.add_subparsers(dest="command", required=True)
     for name, helptext in {
         "screen": "原有筛选流程，后接 runner 参数", "check": "检查环境和输入",
-        "models": "下载并校验声纹模型", "index": "建库或增量刷新", "update": "增量刷新索引",
-        "dedup": "扫描和查重，不入库", "compare": "只比较已有索引快照",
-        "import": "重新查重并入库", "dedup-import": "重新查重并入库",
-        "recover": "恢复中断的入库事务", "stats": "查看清单和索引统计",
+        "models": "下载并校验声纹模型", "index": "创建或刷新声纹索引", "update": "增量刷新索引",
+        "dedup": "扫描输入并生成只读查重报告", "compare": "只比较已有索引快照",
+        "stats": "查看清单和索引统计",
         "dashboard": "打开最近一次本机查重报告",
     }.items():
         p = sub.add_parser(name, help=helptext)
@@ -144,9 +109,6 @@ def main(argv):
             p.add_argument("--module", choices=["dedup"], default="dedup")
         if name in ("index", "update"):
             p.add_argument("--side", choices=["existing", "new"])
-        if name in ("import", "dedup-import"):
-            p.add_argument("--bootstrap", action="store_true", help="首次导入空库")
-            p.add_argument("--approvals", type=Path, help="已填写 decision 的 review.csv")
     args = parser.parse_args(argv)
     cfg = load_config(args.config)
     set_devices(cfg.gpu_ids)

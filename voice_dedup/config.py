@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from pathlib import Path
 import os
+import warnings
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -13,7 +14,6 @@ class Config:
     existing: Path | None
     new: Path | None
     work: Path
-    bank: Path
     model: Path
     gpu_ids: list
     top_k: int
@@ -32,6 +32,9 @@ def load_config(filename):
     if filename.exists() or filename != DEFAULT.resolve():
         overrides = yaml.safe_load(filename.read_text("utf-8")) or {}
         for section, values in overrides.items():
+            if section == "paths" and isinstance(values, dict) and "voice_bank" in values:
+                del values["voice_bank"]
+                warnings.warn("旧配置 paths.voice_bank 已忽略，请删除该项。只会检索 existing_voices 指定的音频。")
             if section not in base or not isinstance(values, dict) or values.keys() - base[section].keys():
                 raise ValueError(f"未知配置或格式错误: {section}")
             base[section].update(values)
@@ -43,14 +46,14 @@ def load_config(filename):
             raise ValueError(f"路径无效: {name}")
         else:
             paths[name] = (filename.parent / Path(value).expanduser()).resolve()
-    work, bank, model = (paths[k] for k in ("workspace", "voice_bank", "models"))
-    if overlap(work, bank) or any(overlap(p, model) for p in (work, bank)):
-        raise ValueError("工作、入库和模型目录不能互相包含")
+    work, model = paths["workspace"], paths["models"]
+    if overlap(work, model):
+        raise ValueError("工作和模型目录不能互相包含")
     if paths["existing_voices"] and paths["new_voices"] and overlap(paths["existing_voices"], paths["new_voices"]):
         raise ValueError("已有库与新增库输入不能互相包含")
     for src in (paths["existing_voices"], paths["new_voices"]):
-        if src and any(overlap(src, target) for target in (work, bank, model)):
-            raise ValueError("输入与工作、入库、模型目录必须分开")
+        if src and any(overlap(src, target) for target in (work, model)):
+            raise ValueError("输入与工作、模型目录必须分开")
     rt, opts = base["runtime"], base["dedup"]
     ids = rt["gpu_ids"]
     if (rt["device"] not in ("cpu", "cuda") or not isinstance(ids, list)
@@ -65,7 +68,7 @@ def load_config(filename):
     low, high = opts["review_threshold"], opts["duplicate_threshold"]
     if high is not None and (low is None or low >= high):
         raise ValueError("duplicate_threshold 必须高于已设置的 review_threshold")
-    return Config(paths["existing_voices"], paths["new_voices"], work, bank, model,
+    return Config(paths["existing_voices"], paths["new_voices"], work, model,
                   ids, opts["top_k"], low, high, opts["min_window_similarity"])
 
 

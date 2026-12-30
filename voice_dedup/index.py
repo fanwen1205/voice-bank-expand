@@ -1,6 +1,5 @@
 """Portable snapshots. Changing a decision threshold never changes an embedding."""
 from dataclasses import dataclass
-import hashlib
 import json
 import os
 import numpy as np
@@ -8,10 +7,6 @@ import numpy as np
 from pipeline.src.shared.common import read_jsonl, sha256, store_json, write_jsonl
 from .config import overlap
 from .scan import scan
-
-
-def signature(obj):
-    return hashlib.sha256(json.dumps(obj, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
 @dataclass
@@ -47,14 +42,13 @@ class Index:
         return cls(rows, x, info["key"], info["spec"])
 
 
-def build(kind, cfg, cache, entries=None):
-    if entries is None:
-        source = getattr(cfg, kind)
-        if not source:
-            raise ValueError(f"未配置 {kind}_voices")
-        entries = scan(source)
-        if any(overlap(p, d) for _, p in entries for d in (cfg.work, cfg.bank, cfg.model)):
-            raise ValueError("输入清单不能引用输出或模型目录")
+def build(kind, cfg, cache):
+    source = getattr(cfg, kind)
+    if not source:
+        raise ValueError(f"未配置 {kind}_voices")
+    entries = scan(source)
+    if any(overlap(p, d) for _, p in entries for d in (cfg.work, cfg.model)):
+        raise ValueError("输入清单不能引用输出或模型目录")
     rows, unique = [], {}
     for name, path in entries:
         row = dict(path=name, source=kind)
@@ -94,40 +88,16 @@ def build(kind, cfg, cache, entries=None):
     return Index(rows, np.asarray(vectors, dtype="<f4").reshape(-1, 256), cache.key, cache.spec)
 
 
-def root_for(cfg, kind):
-    if kind == "managed":
-        return cfg.bank
+def resolve(cfg, row):
+    kind = row["source"]
+    if kind not in ("existing", "new"):
+        raise ValueError("未知的音频来源")
     path = getattr(cfg, kind)
     if path is None:
-        return None
-    return path if path.is_dir() else path.parent
-
-
-def resolve(cfg, row):
-    root = root_for(cfg, row["source"])
-    if root is None:
         raise ValueError("未配置音频根路径")
-    return root / row["path"]
+    return (path if path.is_dir() else path.parent) / row["path"]
 
 
 def flagged(row, cfg):
     return ("error" in row or (cfg.consistency is not None
             and row["min_window_sim"] < cfg.consistency))
-
-
-def verify_inputs(cfg, indexes):
-    """Reject a decision if input files changed while inference was running."""
-    for idx in indexes:
-        if not idx.rows:
-            continue
-        kind = idx.rows[0]["source"]
-        if kind == "managed":
-            continue
-        entries = scan(getattr(cfg, kind))
-        if [name for name, _ in entries] != [r["path"] for r in idx.rows]:
-            raise ValueError("查重期间输入列表已变化，请重新运行")
-        for (_, path), row in zip(entries, idx.rows):
-            if "sha256" in row:
-                st = path.stat()
-                if (row["file_size"], row["mtime_ns"]) != (st.st_size, st.st_mtime_ns):
-                    raise ValueError(f"查重期间文件已变化: {path}")

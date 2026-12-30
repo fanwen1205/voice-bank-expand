@@ -1,6 +1,6 @@
 # Voice Bank Expand
 
-从多语种录音中筛选音色，评测克隆语音的可懂度和音色稳定性。已有参考音频时，可独立运行查重和入库。
+从多语种录音中筛选音色，评测克隆语音的可懂度和音色稳定性。已有参考音频时，可独立比较新增音色与已有库，生成查重报告。
 
 | 手上的数据 | 从哪里开始 | 产物 |
 | --- | --- | --- |
@@ -9,24 +9,23 @@
 | 原始录音和数据集清单 | [从 S0 开始筛选](docs/04-new-dataset.md) | 参考 WAV、转写、评测与音色清单 |
 | 已合成的 50 句、原参考音频及评分记录 | [历史音色相似度回测](docs/04-new-dataset.md#历史音频只读回测) | 逐句 SIM 与每个音色的稳定性统计 |
 
-以下命令都在仓库根目录运行。**查重读取 `configs/local.yaml`，筛选读取 `pipeline/configs/local.yaml` 和数据集配置。** 两套流程可以独立使用，筛选完成后不会自动入库。
+以下命令都在仓库根目录运行。**查重读取 `configs/local.yaml`，筛选读取 `pipeline/configs/local.yaml` 和数据集配置。** 两套流程可以独立使用。查重只读两侧的音频，结果写入单独的工作目录。
 
 ## 仓库目录
 
 | 位置 | 作用 |
 | --- | --- |
 | [run.py](run.py) · [scripts/](scripts) | 命令行入口和环境安装脚本 |
-| [configs/](configs) · [requirements/](requirements) | 独立查重与入库的路径模板和依赖 |
+| [configs/](configs) · [requirements/](requirements) | 独立查重的路径模板和依赖 |
 | [voice_dedup/](voice_dedup) | 音频扫描、声纹提取与缓存、相似度检索、复核报告 |
-| [voice_bank/](voice_bank) | 校验复核决定、分配编号、复制音频和中断恢复 |
 | [pipeline/](pipeline/README.md) | S0–S12 筛选和导出。包含独立的环境清单、配置模板、评测文本和模型推理代码 |
 | [dashboard/](dashboard) | 从本地批次读取进度，提供只读网页和静态快照 |
 | [tests/](tests) | 在临时目录执行的自动化测试 |
-| [docs/](docs) | 流程、环境、接入、查重及入库说明 |
+| [docs/](docs) | 流程、环境、接入及查重说明 |
 
-录音放在 `data/`，模型放在 `model/`。运行后，`work/` 保存中间结果，`final/` 保存交付文件，`voice_workspace/` 保存查重索引和报告，`managed_bank/` 保存入库音频。这些是本地目录。自定义路径建议放在仓库外。
+录音放在 `data/`，模型放在 `model/`。运行后，`work/` 保存中间结果，`final/` 保存交付文件，`voice_workspace/` 保存查重索引和报告。这些是本地目录。自定义路径建议放在仓库外。
 
-## 直接用音频路径查重、入库
+## 直接用音频路径查重
 
 每个音频文件代表一个音色。支持目录、单个音频、CSV、TXT 和 JSONL，只比较新音色与已有库。默认使用 CPU，无需转写、说话人编号或合成服务密钥。
 
@@ -58,7 +57,7 @@ python run.py dashboard
 
 `dedup` 只生成报告，原库保持只读。默认在 `voice_workspace/runs/` 下查看报告，在 `voice_workspace/indexes/` 下保存索引。重复运行会按文件内容复用声纹，终端的 `extracted` 表示本次新提取的数量。
 
-默认未启用自动放行。需要入库时，在对应报告的 `review.csv` 填写 `approve` 或 `reject`，再执行 `python run.py import --approvals /path/to/review.csv`。审核通过的音频复制到独立的 `managed_bank/`。首次创建空库、阈值校准和索引迁移见[查重入库指南](docs/05-voice-dedup.md)。
+`results.csv` 列出每条新增音色的最高相似度和匹配路径，`top_matches.csv` 默认保留前 5 个匹配，`candidates.csv` 保留所有达到复核阈值的匹配。可以打开 `report.html` 对比试听。两侧索引已齐全时，运行 `python run.py compare` 即可离线复查。详见[查重与索引迁移指南](docs/05-voice-dedup.md)。
 
 ## 从原始语料筛选音色
 
@@ -110,7 +109,7 @@ pipeline/.venv/bin/python -X utf8 -m unittest discover -s tests -v
 
 | 文档 | 用途 |
 | --- | --- |
-| [音色查重与入库](docs/05-voice-dedup.md) | 路径配置、声纹缓存、候选复核、增量入库与迁移 |
+| [音色查重](docs/05-voice-dedup.md) | 路径配置、声纹缓存、候选复核、增量更新与索引迁移 |
 | [新数据集接入](docs/04-new-dataset.md) | 清单字段、配置选择、续跑、验收和常见错误 |
 | [筛选规范](docs/01-pipeline-overview.md) | S0 到 S12、REF 的判断标准与各语种阈值 |
 | [有原文模板](pipeline/examples/new_dataset.yaml) · [无可靠原文模板](pipeline/examples/unlabelled.yaml) | 根据原文可靠性和说话人标签配置筛选 |

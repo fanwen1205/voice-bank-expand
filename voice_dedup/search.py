@@ -1,17 +1,15 @@
 """Exact one-to-many search with bounded score blocks. No new-to-new comparison."""
 import numpy as np
-from .index import flagged, signature
+from .index import flagged
 
 
-def search(new, banks, cfg):
-    if any(i.key != new.key for i in banks):
+def search(new, existing, cfg):
+    if existing is not None and existing.key != new.key:
         raise ValueError("模型或预处理版本不同，禁止混用声纹索引")
-    all_refs = [r for bank in banks for r in bank.rows]
+    all_refs = existing.rows if existing is not None else []
     refs = [r for r in all_refs if "index" in r]
     hashes = {r["sha256"]: r for r in all_refs if "sha256" in r}
-    bad = [r for r in all_refs if flagged(r, cfg)]
-    context = signature([new.key, all_refs, cfg.review, cfg.duplicate, cfg.consistency])
-    matrix = np.concatenate([b.vectors for b in banks], axis=0) if refs else np.empty((0, 256))
+    bad = any(flagged(r, cfg) for r in all_refs)
     results = []
     for row in new.rows:
         digest = row.get("sha256")
@@ -19,7 +17,7 @@ def search(new, banks, cfg):
         hits = []
         if "index" in row and refs:
             query = new.vectors[row["index"]]
-            scores = np.clip(matrix @ query, -1., 1.)
+            scores = np.clip(existing.vectors @ query, -1., 1.)
             # Include all ties at cutoff for deterministic top-k even on duplicate files.
             k = min(len(refs), cfg.top_k)
             cutoff = float(np.partition(scores, len(refs)-k)[-k])
@@ -45,6 +43,5 @@ def search(new, banks, cfg):
             status = "review"
         else:
             status = "passed"
-        results.append(dict(row=row, best=best, exact=exact, status=status, hits=hits,
-                            token=signature([context, row, status])))
+        results.append(dict(row=row, best=best, exact=exact, status=status, hits=hits))
     return results

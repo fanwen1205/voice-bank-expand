@@ -1,9 +1,9 @@
-"""Portable bank contract. Uses no model, GPU, network or original work directory."""
+"""Read-only similarity search. Uses no model, GPU, network or original work directory."""
 import csv
 import io
 import json
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -12,10 +12,6 @@ import numpy as np
 import yaml
 
 import run
-from pipeline.src.shared.common import sha256
-from voice_bank.store import records
-from voice_dedup.config import load_config
-from voice_dedup.index import Index
 from voice_dedup.scan import scan
 
 
@@ -40,9 +36,9 @@ class Dedup(unittest.TestCase):
         self.root = Path(temp.name)
         self.conf = self.root/"test.yaml"
         self.opts = dict(paths=dict(existing_voices="old", new_voices="new", workspace="work",
-                                    voice_bank="bank", models="weights"),
+                                    models="weights"),
                          dedup=dict(review_threshold=.7, duplicate_threshold=.9, top_k=1))
-        self.old, self.new, self.work, self.bank = [self.root/n for n in ("old", "new", "work", "bank")]
+        self.old, self.new, self.work = [self.root/n for n in ("old", "new", "work")]
         self.old.mkdir()
         self.new.mkdir()
         (self.old/"ref.wav").write_text("1")
@@ -75,8 +71,13 @@ class Dedup(unittest.TestCase):
         (self.new/"坏.wav").write_text("corrupt")
         result = self.cli("dedup")
         self.assertEqual(result["counts"], dict(passed=2, review=1, suspected=1, exact=1, invalid=1))
-        self.assertFalse(self.bank.exists())
+        self.assertEqual(list(self.old.iterdir()), [self.old/"ref.wav"])
         self.assertEqual((self.old/"ref.wav").read_text(), "1")
+        self.assertEqual(len(list(self.new.iterdir())), 6)
+        self.assertFalse(list(self.work.rglob("*.wav")))
+        self.assertEqual({p.name for p in self.folder.iterdir()},
+                         {"summary.json", "report.html", "results.csv", "review.csv", "duplicates.csv",
+                          "candidates.csv", "top_matches.csv", "errors.csv"})
         self.assertEqual(result["extracted"], 5)
 
     def test_cache_moving_adding_removing_and_model_change(self):
@@ -106,66 +107,71 @@ class Dedup(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "索引不完整"):
             self.cli("compare")
 
-    def test_bank_updates_and_repeat_is_idempotent(self):
-        self.assertEqual(self.cli("import")["imported"], 1)
-        self.assertEqual(len(records(self.bank)), 1)
-        self.assertEqual(sha256(self.new/"A.wav"), sha256(self.bank/"audio/VB000001.wav"))
-        self.assertEqual(self.cli("dedup-import")["imported"], 0)
-        self.assertEqual(self.info["counts"], {"exact": 1})
-        (self.new/"A.wav").write_text(".21")
-        self.assertEqual(self.cli("dedup")["counts"], {"suspected": 1})
-        (self.bank/"audio/VB000001.wav").write_text("tampered")
-        with self.assertRaisesRegex(ValueError, "已被改动"):
-            self.cli("import")
-
-    def test_manual_approval_is_bound_to_bank(self):
-        self.opts["dedup"] = {}
-        self.assertEqual(self.cli("import")["imported"], 0)
-        review = self.folder/"review.csv"
-        with review.open(encoding="utf-8-sig") as stream:
-            row = next(csv.DictReader(stream))
-        row["decision"] = "approve"
-        with review.open("w", newline="", encoding="utf-8") as f:
-            w = csv.DictWriter(f, list(row))
-            w.writeheader()
-            w.writerow(row)
-        (self.old/"extra.wav").write_text(".95")
-        with self.assertRaisesRegex(ValueError, "过期"):
-            self.cli("import", "--approvals", review)
-        (self.old/"extra.wav").unlink()
-        self.assertEqual(self.cli("import", "--approvals", review)["imported"], 1)
-
-    def test_partial_reference_coverage_blocks_automatic_import(self):
-        (self.old/"bad.wav").write_text("corrupt")
-        (self.new/"close.wav").write_text(".95")
-        self.assertEqual(self.cli("import")["imported"], 0)
-        self.assertEqual(self.info["counts"], {"incomplete": 2})
-        self.assertEqual(self.info["usable_references"], 1)
-
-    def test_bootstrap_requires_explicit_flag_and_unique_bytes(self):
+    def test_only_new_index_and_no_reference(self):
         self.opts["paths"]["existing_voices"] = None
         (self.new/"copy.wav").write_text(".2")
-        self.cli("index", "--side", "new")
-        with self.assertRaisesRegex(ValueError, "bootstrap"):
-            self.cli("import")
-        self.assertEqual(self.cli("import", "--bootstrap")["imported"], 1)
-        with self.assertRaisesRegex(ValueError, "bootstrap"):
-            self.cli("import", "--bootstrap")
+        self.assertEqual(self.cli("index", "--side", "new")["extracted"], 1)
+        self.assertEqual(set(self.cli("stats")), {"new"})
+        with self.assertRaisesRegex(ValueError, "existing"):
+            self.cli("compare")
+        info = self.cli("dedup")
+        self.assertEqual(info["counts"], {"empty_bank": 2})
+        self.assertEqual(info["references"], 0)
+        self.assertEqual(info["extracted"], 0)
 
-    def test_managed_bank_can_be_the_only_snapshot(self):
-        self.opts["paths"]["existing_voices"] = None
-        self.cli("import", "--bootstrap")
-        self.fingerprint.side_effect = AssertionError("unexpected model access")
-        self.assertEqual(self.cli("compare")["counts"], {"exact": 1})
+    def test_legacy_config_does_not_add_references(self):
+        self.opts["paths"]["voice_bank"] = "archive"
+        archive = self.root/"archive"
+        archive.mkdir()
+        (archive/"other.wav").write_text(".2")
+        with self.assertWarnsRegex(UserWarning, "已忽略"):
+            info = self.cli("dedup")
+        self.assertEqual(info["counts"], {"passed": 1})
+        self.assertEqual(info["references"], 1)
+        self.assertEqual(list(archive.iterdir()), [archive/"other.wav"])
+        self.assertEqual((archive/"other.wav").read_text(), ".2")
 
-    def test_interruption_before_publish_and_recovery(self):
-        with patch("voice_bank.store.recover", side_effect=OSError("simulated")):
-            with self.assertRaises(OSError):
-                self.cli("import")
-        with self.assertRaisesRegex(ValueError, "recover"):
-            self.cli("import")
-        self.assertEqual(self.cli("recover")["recovered"], 1)
-        self.assertEqual(self.cli("import")["imported"], 0)
+    def test_review_report_has_matches_only(self):
+        self.opts["dedup"] = {}
+        info = self.cli("dedup")
+        self.assertEqual(info["counts"], {"unrated": 1})
+        with (self.folder/"review.csv").open(encoding="utf-8-sig") as f:
+            row, = csv.DictReader(f)
+        self.assertEqual(set(row), {"new_path", "status", "max_sim", "source", "matched_path", "sha256"})
+        self.assertEqual((row["new_path"], row["matched_path"]), ("A.wav", "ref.wav"))
+        self.assertAlmostEqual(float(row["max_sim"]), .2)
+        html = (self.folder/"report.html").read_text(encoding="utf-8")
+        self.assertIn("对比试听", html)
+        self.assertIn((self.old/"ref.wav").as_uri(), html)
+
+    def test_partial_reference_coverage_is_reported(self):
+        (self.old/"bad.wav").write_text("corrupt")
+        (self.new/"close.wav").write_text(".95")
+        info = self.cli("dedup")
+        self.assertEqual(info["counts"], {"incomplete": 2})
+        self.assertEqual(info["usable_references"], 1)
+        self.assertEqual(info["references"], 2)
+
+    def test_removed_write_commands_are_rejected(self):
+        for cmd in ("import", "dedup-import", "recover"):
+            with self.subTest(command=cmd), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exit:
+                run.main([cmd])
+            self.assertEqual(exit.exception.code, 2)
+        self.assertFalse(self.work.exists())
+
+    def test_default_top_five_order_matches_offline(self):
+        self.opts["dedup"] = {}
+        (self.new/"A.wav").write_text("1.00")
+        for i in range(1, 7):
+            (self.old/f"{i}.wav").write_text(f".{i}")
+        self.cli("dedup")
+        first = (self.folder/"top_matches.csv").read_bytes()
+        self.cli("compare")
+        self.assertEqual(first, (self.folder/"top_matches.csv").read_bytes())
+        with (self.folder/"top_matches.csv").open(encoding="utf-8-sig") as f:
+            rows = list(csv.DictReader(f))
+        self.assertEqual([r["reference"] for r in rows], ["ref.wav", "6.wav", "5.wav", "4.wav", "3.wav"])
+        np.testing.assert_allclose([float(r["sim"]) for r in rows], [1., .6, .5, .4, .3])
 
     def test_inputs_and_bounds(self):
         for name, text in (("a.txt", "new/A.wav"), ("a.csv", "audio_path\nnew/A.wav"),
