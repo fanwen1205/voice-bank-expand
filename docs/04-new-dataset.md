@@ -91,8 +91,6 @@ S10 开始提取声纹前会估算片段间候选对和片段内分窗对，两�
 
 运行前将 `MODEL_SHA256` 设为上面记录的 `model_sha256` 值。设置 `stages.s10.calibration` 指向报告，并保留原始 CSV。报告优先于 `threshold`。校准集上的误通率不能保证新语料的实际误通率。
 
-S10 默认限制单批候选比较对数为 1,000,000。10,000 条无标签候选做全库两两比较会产生 49,995,000 对。超限时先依据可信身份或原录音分桶，再分别运行。任意切成不相交的小批会漏掉跨批同人，后续仍要单独复核。
-
 ## 分段运行与验收
 
 ### 先检查配置和输入
@@ -122,6 +120,8 @@ S10 默认限制单批候选比较对数为 1,000,000。10,000 条无标签候�
 - `s11_prepare` 先按组生成 WAV 和计划。参考时长默认最短 58 秒、目标 60 秒、最长 65 秒。整句策略可显式设 `stages.ref.max_seconds: null`，仍保留最短和目标限制。查看 `s11_clone_minimax/unassembled.jsonl` 排查未能组装的组。
 - 先抽听 `s11_clone_minimax/references/` 并查看 `reference_duration/passed.jsonl`。后者是外发范围。不要只拿 `plan.json` 的音色总数计算费用。
 
+**如果运行完成但 REF 为 0**，先沿 `pipeline_status.json` 查找数量明显减少的阶段。物理切片贴着语音边界时，S7 可能因 `source_tail_unavailable` 或 `source_head_unavailable` 淘汰整批录音。检查 `s7_boundaries/summary.json` 和 `review.jsonl`，回到原录音保留自然停顿，再用新批次筛选。若 S10 已有候选，核对 `unassembled.jsonl` 中的 `duration_s` 和 `candidate_ids`。总录音时长充足也可能因筛选损失或整句组合限制而无法达到 REF 要求。
+
 ### 单独授权克隆合成
 
 按本批次的数据许可、对外传输和声音克隆授权决定是否继续。MiniMax 会收到 REF 音频、克隆请求及测试文本，可能产生费用。只做本地筛选可停在上一步。密钥通过环境变量 `MINIMAX_API_KEY` 或仓库根目录的 `.env` 提供，勿写入 YAML、命令行参数或提交记录。
@@ -143,13 +143,25 @@ S10 默认限制单批候选比较对数为 1,000,000。10,000 条无标签候�
 "$PY" -m pipeline.src.stages.export_final --batch "$B" --verify-only
 ```
 
-`s11_score` 会实际执行识别与汇总。`s11_sim` 使用 S10 的设备和模型，为每个音色计算 50 个 REF SIM，在阶段目录的 `similarity/` 下写入逐句 `clips.jsonl`、音色汇总 `voices.csv` 和 `summary.json`。`s11_gate` 联合校验已配置的 SIM 门槛，并按[语种门槛](01-pipeline-overview.md)累计编辑错误数和参考单位后判断。短于 50 句的诊断、缺失回执、音频变化、缺失门槛或评分未完成不能进入正式标注。S12 需要明确一张可用 GPU。听感标签是模型估计，不能作为真实年龄或身份认定。
+从 `s11_score` 开始只运行本地步骤。以下路径相对于 `$B/s11_clone_minimax/`。
+
+| 阶段 | 主要文件 | 验收方法 |
+| --- | --- | --- |
+| `s11_score` | `clips_results.jsonl`、`summary.json` | 核对生成回执和 WAV，每个音色应有 50 句有效 ASR 评分 |
+| `s11_sim` | `similarity/clips.jsonl`、`similarity/voices.csv`、`similarity/summary.json` | 使用 S10 的模型和设备，检查 `complete`、`pending` 和 `scored_clips`，每个音色应有 50 个相似度 |
+| `s11_gate` | `final_asr_voices.csv`、`final_asr_gate.json` | 查看整音色错误率、[SIM 统计](01-pipeline-overview.md#参考音色相似度)和 `decision` |
+
+若新版批次已有完整的 `s11_score` 凭据，使用 `--from s11_sim --to s11_gate --gpu 0` 可只复算相似度与最终结论。重跑会使后续阶段的状态失效，交付前需再执行 `--from s12 --to export`。不要把独立历史回测的输出复制进正式批次。
+
+S12 需要明确一张可用 GPU。听感标签是模型估计，不能作为真实年龄或身份认定。环境问题见 [S12 推理环境](03-architecture-and-ops.md#s12-推理环境)。
 
 `export` 在 `final/english/MySpeech/` 下合并发布，并自动复核。新数据集未登记简称时会按数据集名生成稳定简称。已有正式 ID 不需要重编。自定义简称应在首次发布前写入 [dataset-abbreviations.json](../pipeline/resources/dataset-abbreviations.json)。同一简称采用四位序号，单语种、单数据集最多 9,999 个编号。多批共用输出目录，跨批身份或内容去重仍需单独核查。
 
+要把交付结果送入独立查重流程，将 `configs/local.yaml` 的 `paths.new_voices` 设为 `../final/english/MySpeech/audio`。该目录可能包含同一数据集的多个批次。只查本批时，用 `audio_path` 清单限定范围。按[库内查重指南](05-voice-dedup.md)执行，正式导出目录保持只读。
+
 ### 断点与异常处理
 
-- S1 到 S7 续跑时，已记录的执行错误会先归档到对应阶段的 \`previous_errors.jsonl\`，再尝试重算。已通过、质量拒绝和需要补标注的条目不会因为续跑重复推理。
+- S1 到 S7 续跑时，已记录的执行错误会先归档到对应阶段的 `previous_errors.jsonl`，再尝试重算。已通过、质量拒绝和需要补标注的条目不会因为续跑重复推理。
 - 同批恢复时保持清单、文件、配置和权重稳定，用 `--from` 指定第一个未完成阶段，并显式设置 `--to`。例如合成已完成后，只需要从 `s11_score` 继续。不要为了重算评分重复授权外发。
 - 批次保存 `pipeline_config.json`、`pipeline_status.json` 和阶段产物。状态文件表示最近一次写入时的进度，强制终止后可能暂留 `running`。单批同时只运行一个 runner。重跑前面阶段会使后续状态失效，恢复时要按顺序补齐。
 - 输入清单、配置或源文件发生变化后使用**新批次目录**，保留旧批作对照。源文件检查使用路径、大小、纳秒修改时间和文件编号，不能代替全库音频内容哈希。正式 REF 和合成 WAV 另做内容摘要校验。
@@ -159,9 +171,15 @@ S10 默认限制单批候选比较对数为 1,000,000。10,000 条无标签候�
 
 ### 历史音频只读回测
 
-使用 speaker 环境，指定包含 plan.json、clips_results.jsonl 和 generated/ 的旧 S11 目录。输出必须是新的独立目录。可追加 `--voice-ids ID1 ID2` 指定子集。历史模式核对计划中的 REF 哈希、ASR 逐句哈希和文本，不发起合成，不产生正式通过凭据。
+使用 `speaker` 环境，指定包含 `plan.json`、`clips_results.jsonl` 和 `generated/` 的旧 S11 目录。每个音色须保留原计划引用的 REF 和 50 句已评分的生成 WAV。换了切点或重新组装的参考音频不能替换合成时的 REF。历史模式核对 REF、生成音频的摘要和目标文本，复用已有 ASR 记录，只重算 SIM，不发起合成，也不产生正式通过凭据。
 
 ```bash
+SPEAKER_PY=pipeline/.venv_speaker/bin/python
+OLD_S11=work/english/MySpeech/previous/s11_clone_minimax
+NEW_REPORT=reports/MySpeech/sim-replay-01
 CUDA_VISIBLE_DEVICES='' "$SPEAKER_PY" -m pipeline.src.stages.s11_similarity \
-  --stage "$OLD_S11" --history-output "$NEW_REPORT" --device cpu
+  --stage "$OLD_S11" --history-output "$NEW_REPORT" --device cpu \
+  --model model/wespeaker_simamresnet100_ft
 ```
+
+按实际路径修改上面的变量和模型目录。`NEW_REPORT` 必须尚不存在且位于旧 S11 目录之外。只回测指定音色时追加 `--voice-ids ID1 ID2`。完成后查看 `$NEW_REPORT/voices.csv` 和 `summary.json`。如有错误，检查 `pending` 后用新的输出目录重试。

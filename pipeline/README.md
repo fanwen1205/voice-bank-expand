@@ -2,6 +2,8 @@
 
 所有模块从仓库根目录运行。先按[安装演练](../README.md)验证 FFmpeg 和 S1，再用[新数据集接入指南](../docs/04-new-dataset.md)准备清单、选择分组与 ASR 策略，最后分段验收。
 
+`python run.py screen` 等价于 `python -m pipeline.src.runner`。只需比较两批参考音频时，使用[独立查重入口](../docs/05-voice-dedup.md)，无需创建筛选批次。
+
 | 位置 | 作用 |
 | --- | --- |
 | [examples](examples) | CSV、YAML 模板和纯音样例生成器 |
@@ -29,7 +31,7 @@ s1 → s2 → s3 → s4 → s5 → s6 → s7 → s8 → s9 → s10 → s11_prepa
 s11_minimax → s11_score → s11_sim → s11_gate → s12 → export
 ```
 
-`--from` 和 `--to` 都包含指定阶段。只重算本地评分时使用 `--from s11_score --to s11_gate`。导出会自动复核。批次目录中保留每个阶段的清单与摘要，最近一次执行状态写入 `pipeline_status.json`。
+`--from` 和 `--to` 都包含指定阶段。已有本批次的合成凭据时，使用 `--from s11_score --to s11_gate` 重算本地评分。`s11_sim` 对每个音色计算 50 个相对 REF 的余弦相似度，`s11_gate` 复核音频和分数，并按配置判定。已有旧版结果可执行[只读回测](../docs/04-new-dataset.md#历史音频只读回测)。导出会自动复核。批次目录中保留每个阶段的清单与摘要，最近一次执行状态写入 `pipeline_status.json`。
 
 ```bash
 python3 -m pipeline.src.runner --help

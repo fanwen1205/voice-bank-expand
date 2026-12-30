@@ -2,6 +2,16 @@
 
 只比较新增音频与已存在的音色。已有库由外部只读音频和本工具以往归档的音频组成。新增音频之间不做声纹比较，同一批内容字节完全相同的文件只归档一份。
 
+| 配置项 | 指向哪里 | 工具如何使用 |
+| --- | --- | --- |
+| `paths.new_voices` | 本次新增音频，或筛选流程导出的 `final/<语种>/<数据集>/audio/` | 只读，按文件逐条检索 |
+| `paths.existing_voices` | 合作方提供的旧库，未知时留 `null` | 只读，作为检索底库 |
+| `paths.workspace` | 默认 `voice_workspace/` | 写入缓存、索引、查重报告和复核表 |
+| `paths.voice_bank` | 默认 `managed_bank/` | 保存本工具归档的音频和编号，下一批自动参与比较 |
+| `paths.models` | 默认 `model/wespeaker_simamresnet100_ft/` | 下载时写入权重，推理时只读 |
+
+以上默认目录相对于仓库根目录列出。修改 [`configs/local.yaml` 的模板](../configs/local.example.yaml)时，相对路径从 YAML 所在目录解析。例如 `../final/english/MySpeech/audio` 指向筛选流程的交付音频。不同合作方请分别指定 `workspace` 和 `voice_bank`，避免把之前的快照或归档带入新的比较。
+
 ## 安装
 
 以下命令在项目根目录执行。需要 Python 3.10–3.12、FFmpeg 和可用的 venv 或 uv。默认使用 CPU。安装查重环境和下载模型时需要联网，查重与入库可离线执行，不会发送音频，也不依赖 ASR、TTS 服务或密钥。
@@ -47,7 +57,15 @@ python run.py stats
 
 ## 获得已有音色路径后
 
-将 `paths.existing_voices` 设为已有音频根目录。保持工作目录不变。
+将 `paths.existing_voices` 设为已有音频根目录。保持同一项目的工作目录不变，即可复用已提取的声纹。只需要对方的音频路径，无需对方先生成向量或改名。
+
+```yaml
+paths:
+  existing_voices: /data/partner/audio
+  new_voices: /data/incoming
+  workspace: /data/voice_workspace
+  voice_bank: /data/managed_bank
+```
 
 ```bash
 python run.py check
@@ -55,7 +73,7 @@ python run.py dedup
 python run.py dashboard
 ```
 
-每个输入支持一个目录、一个音频文件，或者一份清单。对方无须提供文本、性别、语种和编号。
+每个输入支持一个目录、一个音频文件，或者一份清单。清单内的相对路径从清单所在目录解析。对方无须提供文本、性别、语种和编号。
 
 | 输入 | 约定 |
 | --- | --- |
@@ -89,6 +107,14 @@ python run.py import --approvals /data/voice_workspace/runs/RUN_ID/review.csv
 
 入库会重新核查现有音频、已归档音色及策略。若原复核记录过期，请重新查重。相同文件、无效音频、缺少完整底库时无法通过编辑复核表放行。出现异常的旧音频仍计入覆盖率分母，未解决前暂停所有自动放行。
 
+### 用一个文件验证查重和缓存
+
+准备一条有足够清晰人声的音频，在两个不同目录各放一份完全相同的文件，分别作为 `new_voices` 和 `existing_voices`。使用独立的测试工作目录和空受管库。运行两次 `python run.py dedup`，再运行 `python run.py compare`。
+
+1. 查看 `results.csv`，相同文件应显示 `exact`。两份音频都成功提取声纹时，`max_sim` 应接近 1。若有异常，请先看 `errors.csv`。
+2. 两次 `dedup` 的结果应一致，第二次 `extracted` 应为 0。`compare` 只读快照，不重新扫描原文件。源音频有改变时请使用 `dedup`。
+3. 再换成同一人说不同句子的录音，确认 `top_matches.csv` 中的匹配路径和分数。未配置阈值时，有效且文件内容不同的样本显示 `unrated`。即使相似度很高，仍须人工复核。
+
 ## 校准后启用自动导入
 
 在独立的同人、异人录音及人工复核样本上评估误拦截和漏查，再选取阈值。S10 和 S11 的阈值不直接用于新旧音色之间的判定。在 `dedup` 下将 `review_threshold` 设置为已验证的复核线，可另设更高的 `duplicate_threshold`。范围为 -1 到 1，边界包含等号。
@@ -111,7 +137,7 @@ python run.py import --approvals /data/voice_workspace/runs/RUN_ID/review.csv
 - 使用 FFmpeg 在内存中转为 16 kHz 单声道。Silero VAD 阈值 0.5。有效人声少于 3 秒不打分，3–8 秒整段提取，超过 8 秒按约 6 秒均衡分窗。WeSpeaker SimAMResNet100 各窗单位向量等权平均后再归一化，输出 256 维 float32。多窗内部最小余弦低于 `min_window_similarity` 时标为异常，默认值 0.70 可调整或用 null 关闭。它是内部一致性检查，不保证识别所有多人录音。
 - 全库计算余弦相似度，逐条查询，不保存整个 N × M 矩阵。声纹相似度只提供复核依据。索引和缓存包含敏感声纹信息，仅在授权范围内保存、迁移。
 - `index` 和 `update` 自动刷新已配置输入，也可以用 `--side existing` 或 `--side new`。每次读取文件内容计算 SHA-256，按内容复用向量。改名、移动、调阈值无需重复推理。文件删除后退出当前快照，缓存保留。模型、处理协议或关键依赖版本不同需重提。
-- 每个 `workspace/indexes/{existing,new}/` 含 `embeddings.npy`、`metadata.jsonl` 和 `index_info.json`。最后一份保存模型信息和摘要。异常行无向量索引。按整个目录移动，修改 YAML 的根路径即可。复制 `workspace/cache/` 可额外复用历史内容。索引应来自可信来源。
+- 每个 `workspace/indexes/{existing,new}/` 含 `embeddings.npy`、`metadata.jsonl` 和 `index_info.json`。最后一份保存模型信息和摘要。解码或提取失败的记录没有向量，已提取但内部一致性偏低的记录仍需复核。迁移时复制整个索引目录并修改 YAML 的根路径。复制 `workspace/cache/` 可额外复用历史内容。索引应来自可信来源。
 - `compare` 使用已保存的两侧快照及已存在的受管库索引，不读取原始音频、不加载模型、不执行入库。各快照必须使用相同版本。未配置外部库、也没有 existing 快照时，支持只与已归档的受管库比较。若源文件改变，先用 `dedup` 刷新。离线比较可以仅安装 numpy 和 PyYAML。导入始终要求原始音频可用。
 - 受管库复制原音频并按 `VB000001` 等编号命名，保留原格式。目录中有 `audio/`、`catalog.csv`、`bank.json` 和声纹索引。移动时复制整个目录。不得将对方已有库作为受管库。导入中断且存在 pending.json 时，使用 `python run.py recover` 恢复后再继续。避免在查重时并行编辑音频。
 - 配置不在默认位置时，在子命令后加 `--config /path/to/local.yaml`。不同合作方建议分开配置工作目录与受管库，防止混入其他项目的音色。

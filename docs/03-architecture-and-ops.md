@@ -2,6 +2,8 @@
 
 [接入指南](04-new-dataset.md)提供从 CSV 到交付的分段命令。本页说明怎样准备解释器、权重和运行目录。用户数据、模型、密钥和结果都在 Git 版本库之外管理。
 
+只需对已有音频查重时，请按[查重安装说明](05-voice-dedup.md#安装)建立 `.venv-dedup`。它有单独的 [YAML 模板](../configs/local.example.yaml)，不需要下表中的 ASR、对齐器或听感标注模型。
+
 ## 配置与目录
 
 推荐从仓库根目录运行 Python 3.11。下面的完整环境示例使用 Linux 和 Bash。Windows 上可用 `python -X utf8` 并将解释器换成 `Scripts/python.exe`。实际 GPU 环境仍需按目标主机验证。
@@ -10,7 +12,7 @@
 python3 -m venv pipeline/.venv
 PY=pipeline/.venv/bin/python
 "$PY" -m pip install -r pipeline/requirements/basic.txt
-cp pipeline/configs/local.yaml.example pipeline/configs/local.yaml
+test -e pipeline/configs/local.yaml || cp pipeline/configs/local.yaml.example pipeline/configs/local.yaml
 "$PY" -m pipeline.src.runner --config pipeline/examples/new_dataset.yaml --show-config
 ```
 
@@ -58,6 +60,17 @@ pipeline/.venv_omni/bin/python -c 'from transformers import Qwen3OmniMoeConfig, 
 
 `--gpu 0` 选择物理卡，子进程通常使用 `cuda:0`。S12 要求一张明确可见的 GPU。模型文件由使用者按许可准备，runner 设置 `HF_HUB_OFFLINE=1`。仅安装 Python 包不能替代下载和校验权重。
 
+### S12 推理环境
+
+部分 PyTorch 版本会在首次矩阵运算时调用 Triton 编译内核。如果日志出现 `fatal error: Python.h: No such file or directory`，先检查启动环境中的 `TORCH_DISABLE_NATIVE_JIT`。S12 推理入口默认设为 `1`，与 S6、S7 一致，保留用户显式设置的值。需要启用原生 JIT 时，先为所用解释器准备匹配的 Python 开发头文件和编译环境，再对该进程设置 `TORCH_DISABLE_NATIVE_JIT=0`。
+
+如果 `s11_gate` 已通过，修复环境后可单独续跑 S12 和导出。下面沿用[接入指南](04-new-dataset.md#分段运行与验收)定义的变量，`GPU` 设为本次可用的物理卡号。
+
+```bash
+TORCH_DISABLE_NATIVE_JIT=1 "$PY" run.py screen --config "$CFG" --batch "$B" \
+  --from s12 --to export --gpu "$GPU"
+```
+
 ## 源码索引
 
 | 阶段 | 核心模块 | 说明 |
@@ -69,6 +82,8 @@ pipeline/.venv_omni/bin/python -c 'from transformers import Qwen3OmniMoeConfig, 
 | S10 / REF | [stages/s10_speaker_consistency.py](../pipeline/src/stages/s10_speaker_consistency.py) · [s10_label_calibration.py](../pipeline/src/stages/s10_label_calibration.py) · [s10_calibrate_threshold.py](../pipeline/src/stages/s10_calibrate_threshold.py) · [reference_loudness.py](../pipeline/src/stages/reference_loudness.py) · [reference_duration_filter.py](../pipeline/src/stages/reference_duration_filter.py) | 声纹核验与阈值校准、EBU R128 逐段响度对齐、采样数时长验收 |
 | S11 / S12 | [stages/s11_clone_intelligibility.py](../pipeline/src/stages/s11_clone_intelligibility.py) · [s11_minimax.py](../pipeline/src/stages/s11_minimax.py) · [s11_similarity.py](../pipeline/src/stages/s11_similarity.py) · [final_asr_gate.py](../pipeline/src/stages/final_asr_gate.py) · [s12_qwen_omni.py](../pipeline/src/stages/s12_qwen_omni.py) · [export_final.py](../pipeline/src/stages/export_final.py) | 评测计划组装、全语种 MiniMax `speech-2.8-hd` 克隆、整音色判定、Qwen3-Omni 标注与导出 |
 | 实时看板 | [dashboard/server.py](../dashboard/server.py) · [dashboard/snapshot.py](../dashboard/snapshot.py) | 根目录独立只读服务和快照聚合 |
+| 独立查重与归档 | [run.py](../run.py) · [voice_dedup](../voice_dedup) · [voice_bank/store.py](../voice_bank/store.py) | 音频扫描、声纹索引、检索、复核和追加归档 |
+| 共享声纹模块 | [shared/speaker.py](../pipeline/src/shared/speaker.py) · [WeSpeaker 来源及许可](../pipeline/src/shared/wespeaker/README.md) | S10、S11 SIM 和查重共用声纹模型，各自的分窗和判断规则见对应指南 |
 
 ---
 
