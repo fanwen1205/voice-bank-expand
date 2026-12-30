@@ -34,6 +34,7 @@ from pipeline.src.stages import (
     s11_clone_intelligibility as s11,
     s11_minimax as minimax,
     s12_age_gender as s12,
+    s12_qwen_omni as s12_omni,
 )
 
 ROOT = runner.ROOT
@@ -352,6 +353,25 @@ class Pipeline(unittest.TestCase):
                 invoke(minimax, *args, "--allow-minimax-upload", "--language", "ja")
             self.assertEqual(generate.call_count, 1)
         self.api.assert_not_called()
+
+    def test_s12_native_jit_default_and_override(self):
+        ref = dict(voice_id="v1", reference_audio_path="ref.wav", reference_sha256="dummy")
+        for setting, expected in ((None, "1"), ("0", "0")):
+            with self.subTest(setting=setting), patch.dict(os.environ, CUDA_VISIBLE_DEVICES="0"):
+                if setting is None:
+                    os.environ.pop("TORCH_DISABLE_NATIVE_JIT", None)
+                else:
+                    os.environ["TORCH_DISABLE_NATIVE_JIT"] = setting
+                observed = []
+
+                def evaluate(_):
+                    observed.append(os.environ.get("TORCH_DISABLE_NATIVE_JIT"))
+                    return 0
+
+                with patch.object(s12_omni, "final_references", return_value=[ref]), \
+                     patch.object(omni, "evaluate", side_effect=evaluate), patch.object(s12_omni, "publish"):
+                    invoke(s12_omni, "--batch", self.batch, "--infer", "--s11-directory", self.stage.name)
+                self.assertEqual(observed, [expected])
 
     def test_full_delivery_and_stale_audio(self):
         voice = self.prepare(labelled=True, dual_mode=False)

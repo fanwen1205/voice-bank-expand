@@ -138,6 +138,9 @@ def main():
         if args.infer and not (src / "repaired.jsonl").is_file():
             if not os.environ.get("CUDA_VISIBLE_DEVICES", "").isdigit():
                 parser.error("请明确指定一张已确认的 GPU")
+            # Like S6/S7, avoid native Triton compilation on hosts without Python.h.
+            # Set this before qwen.evaluate imports torch. Respect explicit overrides.
+            os.environ.setdefault("TORCH_DISABLE_NATIVE_JIT", "1")
             refs = sorted(final_references(batch, s11_directory=args.s11_directory), key=lambda r: r["voice_id"])
             path = src / "inputs.jsonl"
             if path.exists() and list(read_jsonl(path)) != inputs(refs):
