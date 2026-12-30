@@ -11,7 +11,6 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[3]
-LEGACY_ROOT = Path(os.environ["VOICE_BANK_LEGACY_ROOT"]) if os.environ.get("VOICE_BANK_LEGACY_ROOT") else None
 DATA = ROOT / "data"
 WORK = ROOT / "work"
 
@@ -30,7 +29,7 @@ LANG_CODE = {
 
 DATASET_DIRECTORY = {
     "LibriTTS": "LibriTTS", "VCTK": "VCTK", "AI-Hobbyist/Genshin": "Genshin",
-    "CML-TTS": "CML-TTS", "YODAS3": "YODAS3",
+    "CML-TTS": "CML-TTS",
 }
 
 

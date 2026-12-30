@@ -67,7 +67,7 @@ S10 开始提取声纹前会估算片段间候选对和片段内分窗对，两�
 
 ### 在正式筛选前校准声纹阈值
 
-默认 0.70 是试跑起点。[数据集配置](../pipeline/configs/datasets)中的阈值只适用于对应语料。新录音环境、语种、切分长度或模型都可能改变异人分数分布。先抽听高分异人对与低分同人对，再评估时长、误并和漏选之间的取舍。
+默认 0.70 是试跑起点。新录音环境、语种、切分长度或模型都可能改变异人分数分布。先抽听高分异人对与低分同人对，再评估时长、误并和漏选之间的取舍。将定标结果写入自己的数据集配置。无可靠原文的录音可从[双识别模板](../pipeline/examples/unlabelled.yaml)开始。
 
 **从已核实的身份生成报告。** 小批先运行到 `s10`，复制 `$B/s10_consistency/speaker_labels_template.csv` 到新文件。按候选 `audio_id` 填写独立确认的全局 `speaker_id` 和 `verification_source`，例如经核实的数据集官方编号或人工交叉复核记录。删去未核实的行。不能把待验证的声纹聚类结果当作真值。
 
@@ -155,7 +155,22 @@ S10 开始提取声纹前会估算片段间候选对和片段内分窗对，两�
 
 S12 需要明确一张可用 GPU。听感标签是模型估计，不能作为真实年龄或身份认定。环境问题见 [S12 推理环境](03-architecture-and-ops.md#s12-推理环境)。
 
-`export` 在 `final/english/MySpeech/` 下合并发布，并自动复核。新数据集未登记简称时会按数据集名生成稳定简称。已有正式 ID 不需要重编。自定义简称应在首次发布前写入 [dataset-abbreviations.json](../pipeline/resources/dataset-abbreviations.json)。同一简称采用四位序号，单语种、单数据集最多 9,999 个编号。多批共用输出目录，跨批身份或内容去重仍需单独核查。
+`export` 在 `final/english/MySpeech/` 下合并发布，并自动复核。每个语种、数据集使用四位序号，最多 9,999 个编号。多个批次共用输出目录，跨批去重需单独执行。
+
+### 导出编号与迁移
+
+内置扫描器使用[预设简称](../pipeline/resources/dataset-abbreviations.json)，其他数据集默认从名称生成稳定简称。需要自定义简称或沿用已有昵称时，将 [export.example.json](../pipeline/configs/export.example.json) 复制为 `pipeline/configs/export.local.json`。首次导出前配置好，迁移时连同 `work/` 中的编号映射和 `final/` 一起保留。
+
+```json
+{
+  "dataset_abbreviations": {"MySpeech": "ms"},
+  "prior_catalogs": ["../../data/existing/catalog.csv"]
+}
+```
+
+- 简称只含小写字母和数字，不能重复。已有编号的数据集请沿用原简称，避免更换编号前缀。
+- `prior_catalogs` 可留空。路径相对于这个 JSON 文件。已有 CSV 应包含 `语种` 和 `voice_id`，可选 `昵称` 和 `性别`。导出时只读取这些清单，用于避开已有昵称及补充性别信息。声纹查重需单独运行。
+- 旧批次优先读取 S12 保存的 S11 目录。未记录目录且存在两套 S11 结果时，程序会停止，需先核对原始记录。新版批次按本批次配置及校验凭据执行。
 
 要把交付结果送入独立查重流程，将 `configs/local.yaml` 的 `paths.new_voices` 设为 `../final/english/MySpeech/audio`。该目录可能包含同一数据集的多个批次。只查本批时，用 `audio_path` 清单限定范围。按[库内查重指南](05-voice-dedup.md)执行，正式导出目录保持只读。
 

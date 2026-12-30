@@ -104,7 +104,7 @@ curl -fsS http://127.0.0.1:8890/api/snapshot | python3 -c 'import json,sys; d=js
 "$PY" -m http.server 8891 --bind 127.0.0.1 --directory pipeline/dashboard_site/current
 ```
 
-已按旧目录布局保存批次的工作区可以设置 `VOICE_BANK_LEGACY_DASHBOARD=1` 启用兼容模式。该模式需要本地批次文件，展示的规则来自[筛选规范](01-pipeline-overview.md)。如需按年龄和性别统计配额，可在本地提供 `work/voice_targets.json`。新数据集直接使用默认模式。
+看板从 `work/<语种>/<数据集>/<批次>/` 的 S0 摘要和新版批次凭据中读取统计。旧格式批次不会自动迁移。静态导出包含数据集名、批次名和统计值，请保存在本地。独立查重的试听和复核请使用 `python run.py dashboard` 打开本机报告。
 
 ## 验证边界
 

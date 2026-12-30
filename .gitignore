@@ -3,12 +3,21 @@
 __pycache__/
 *.py[cod]
 *.tmp
+*.log
+*.log.*
+.pytest_cache/
 
 # Secrets & local machine overrides
 .env
-minimax密钥.txt
+.env.*
+!.env.example
+*密钥*.txt
 *.key
 pipeline/configs/local.yaml
+pipeline/configs/export.local.json
+pipeline/configs/datasets/
+*.local.yaml
+*.local.json
 
 # Large data, work artifacts, models, deliveries, and virtualenvs
 data/
@@ -16,27 +25,44 @@ work/
 final/
 delivery/
 model/
-Minimax/
-oline/
 pipeline/.venv*
 pipeline/dashboard_site/
 pipeline/vendor/
+*.wav
+*.flac
+*.mp3
+*.safetensors
+*.onnx
+*.pt
+*.npy
+*.npz
+*.parquet
 
 # Local datasets, reports, dashboard snapshots and calibration inputs
 pipeline/src/datasets/
 pipeline/reports/
-pipeline/resources/genshin-s10-calibration/
-pipeline/resources/castbox-ja.html
+/pipeline/resources/*
+!/pipeline/resources/dataset-abbreviations.json
+!/pipeline/resources/final-asr-thresholds.json
+!/pipeline/resources/evaluation/
+/pipeline/resources/evaluation/*
+!/pipeline/resources/evaluation/texts/
+!/pipeline/resources/evaluation/s11_texts_en50.csv
 docs/archive/
 /docs/reports/
 /reports/
 /results/
 dashboard-data.json
-/pipeline/resources/dashboard/voice_targets.json
-/pipeline/resources/evaluation/LibriTTS/SPEAKERS.txt
+*.jsonl
+*.jsonl.gz
+*.csv
+!pipeline/examples/manifest.csv
+!pipeline/resources/evaluation/s11_texts_en50.csv
 
 # Portable voice bank: private paths, standalone environments and local artifacts
 /configs/local.yaml
 /.venv*/
 /voice_workspace/
 /managed_bank/
+**/runs/*/report.html
+**/indexes/*/index_info.json

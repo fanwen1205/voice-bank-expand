@@ -6,17 +6,10 @@
   3. pipeline/configs/local.yaml（本机设置）
   4. --config <dataset.yaml>（可选，单数据集特化覆盖）
 
-用法示例：
-  # 查看合并后的生效配置
-  python3 -m pipeline.src.runner --language ja --config pipeline/configs/datasets/ja_jvs.yaml --show-config
-
-  # 仅打印各阶段将执行的真实命令（不执行）
-  python3 -m pipeline.src.runner --config pipeline/configs/datasets/es_openslr.yaml \
-      --batch work/spanish/OpenSLR/my_run --from s1 --to s12 --gpu 1 --dry-run
-
-  # 正式执行指定阶段区间
-  python3 -m pipeline.src.runner --config pipeline/configs/datasets/ja_common_voice.yaml \
-      --batch work/japanese/Common-Voice/my_run --from s1 --to ref --gpu 1
+从仓库根目录查看配置和本地运行计划。
+  python3 run.py screen --config pipeline/examples/new_dataset.yaml --show-config
+  python3 run.py screen --config pipeline/examples/new_dataset.yaml \\
+      --batch work/english/MySpeech/pilot01 --to ref --gpu 0 --dry-run
 """
 from __future__ import annotations
 
@@ -630,7 +623,7 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="统一配置驱动的多语种音色筛选 Pipeline Runner")
     parser.add_argument("--language", help="语种代码，若 --config 已声明可省略")
     parser.add_argument("--config", help="数据集覆盖配置文件（YAML 或 JSON）")
-    parser.add_argument("--batch", help="批次目录，例如 work/japanese/JVS/my_run")
+    parser.add_argument("--batch", help="批次目录，例如 work/english/MySpeech/pilot01")
     parser.add_argument("--from", dest="start", choices=STAGE_ORDER, default="s1")
     parser.add_argument("--to", dest="end", choices=STAGE_ORDER, default="ref", help="默认停在 ref，不外发")
     parser.add_argument("--gpu", default=None, help="指定物理 GPU 编号，写入 CUDA_VISIBLE_DEVICES")

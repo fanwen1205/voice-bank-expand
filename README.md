@@ -11,6 +11,21 @@
 
 以下命令都在仓库根目录运行。**查重读取 `configs/local.yaml`，筛选读取 `pipeline/configs/local.yaml` 和数据集配置。** 两套流程可以独立使用，筛选完成后不会自动入库。
 
+## 仓库目录
+
+| 位置 | 作用 |
+| --- | --- |
+| [run.py](run.py) · [scripts/](scripts) | 命令行入口和环境安装脚本 |
+| [configs/](configs) · [requirements/](requirements) | 独立查重与入库的路径模板和依赖 |
+| [voice_dedup/](voice_dedup) | 音频扫描、声纹提取与缓存、相似度检索、复核报告 |
+| [voice_bank/](voice_bank) | 校验复核决定、分配编号、复制音频和中断恢复 |
+| [pipeline/](pipeline/README.md) | S0–S12 筛选和导出。包含独立的环境清单、配置模板、评测文本和模型推理代码 |
+| [dashboard/](dashboard) | 从本地批次读取进度，提供只读网页和静态快照 |
+| [tests/](tests) | 在临时目录执行的自动化测试 |
+| [docs/](docs) | 流程、环境、接入、查重及入库说明 |
+
+录音放在 `data/`，模型放在 `model/`。运行后，`work/` 保存中间结果，`final/` 保存交付文件，`voice_workspace/` 保存查重索引和报告，`managed_bank/` 保存入库音频。这些是本地目录。自定义路径建议放在仓库外。
+
 ## 直接用音频路径查重、入库
 
 每个音频文件代表一个音色。支持目录、单个音频、CSV、TXT 和 JSONL，只比较新音色与已有库。默认使用 CPU，无需转写、说话人编号或合成服务密钥。
@@ -98,6 +113,6 @@ pipeline/.venv/bin/python -X utf8 -m unittest discover -s tests -v
 | [音色查重与入库](docs/05-voice-dedup.md) | 路径配置、声纹缓存、候选复核、增量入库与迁移 |
 | [新数据集接入](docs/04-new-dataset.md) | 清单字段、配置选择、续跑、验收和常见错误 |
 | [筛选规范](docs/01-pipeline-overview.md) | S0 到 S12、REF 的判断标准与各语种阈值 |
-| [数据集配置](pipeline/configs/datasets) | 按语料选择和覆盖筛选参数 |
+| [有原文模板](pipeline/examples/new_dataset.yaml) · [无可靠原文模板](pipeline/examples/unlabelled.yaml) | 根据原文可靠性和说话人标签配置筛选 |
 | [环境与运维](docs/03-architecture-and-ops.md) | Python 环境、权重文件、看板与静态导出 |
 | [流水线入口](pipeline/README.md) | 代码和配置索引 |

@@ -124,8 +124,7 @@ def load_input(path, limit=None):
 
 
 def crop_candidate(rec, data=None):
-    # The YODAS runner materializes exactly the same 16 kHz mono analysis signal
-    # once per recording. Read only the requested interval on later stages.
+    # A cached 16 kHz mono recording allows reading only the requested interval.
     pcm = rec.get("analysis_pcm_path")
     if data is None and pcm and Path(pcm).is_file():
         if rec.get("analysis_sample_rate") != SR:

@@ -17,7 +17,7 @@ from pathlib import Path
 
 from pipeline.src.stages.final_asr_gate import managed_batch, resolve_policy
 from pipeline.src.shared.common import LANG_CODE, ROOT, WORK, local_project_path, read_jsonl, sha256
-from pipeline.src.shared.voice_ids import PUBLIC_ID, PREVIOUS_ID, canonical_id, prefix_for
+from pipeline.src.shared.voice_ids import PRIOR_CATALOGS, PUBLIC_ID, PREVIOUS_ID, canonical_id, prefix_for
 from pipeline.src.stages.s12_age_gender import PERCEIVED_AGE_BANDS, by_voice, final_references
 
 
@@ -40,12 +40,6 @@ SURNAMES = {
     "en": "Archer Bell Brooks Clarke Dawson Ellis Finch Ford Foster Hale Harper Hayes Lane Moore Parker Reed Rhodes Scott Shaw Stone Ward West Wilde Wood",
     "es": "Acosta Aguilar Alba Campos Costa Díaz Fuentes Gil León Marín Molina Navarro Ortega Peña Pérez Reyes Ríos Rojas Romero Rubio Salas Silva Soto Vega",
 }
-HISTORICAL = [
-    "Minimax/minimax_add_wav_11_10/Minimax_add_sum324_20261120/Minimax_add_sum324_20261120.csv",
-    "Minimax/final/最终通过音色总表.csv", "Minimax/total_wav_11_04.csv",
-    "Minimax/inputs/final_name_lines_passed_0903_20260909_200906.csv",
-    "Minimax/remain_20261009_135339.csv", "oline/timbre_feature_voiceid.csv",
-]
 
 
 MAPPING = "final_voice_ids.csv"
@@ -125,11 +119,12 @@ class Names:
         self.nick_owners = {}
         self.last_number = 3999
         self.last_voice = defaultdict(int)
-        for path in (ROOT / name for name in HISTORICAL):
-            if path.is_file():
-                for row in read_csv(path):
-                    self.history.setdefault((row["语种"], row["voice_id"]), row)
-                    self.nicknames.add(nickname_key(row.get("昵称", "")))
+        for path in PRIOR_CATALOGS:
+            for row in read_csv(path):
+                if not row.get("语种") or not row.get("voice_id"):
+                    raise ValueError(f"{path} 缺少语种或 voice_id")
+                self.history.setdefault((row["语种"], row["voice_id"]), row)
+                self.nicknames.add(nickname_key(row.get("昵称", "")))
         for path in sorted(output.glob(f"*/*/{CATALOG}")):
             key = path.relative_to(output).parts[:2]
             for row in read_csv(path):
@@ -153,10 +148,7 @@ class Names:
             # Keep the original serial and nickname when a new S12 estimate changes the age band.
             newer = path.parents[1] / "reference-aligned" / "s12_age_gender" / MAPPING
             aligned = {}
-            jvs = key == ("japanese", "JVS") and path.parents[1].name == "reading"
-            if jvs:
-                newer = path.parents[2] / "reading-ovrl34" / "s12_age_gender" / MAPPING
-            if (key[0] == "spanish" or jvs) and newer.is_file():
+            if newer.is_file():
                 aligned = {r["source_voice_id"]: r for r in read_csv(newer, MAP_FIELDS)}
             for row in converted:
                 sid, vid = row["source_voice_id"], row["voice_id"]
@@ -245,74 +237,55 @@ def transcript(reference, plan):
 
 
 def evaluation_dir(batch):
+    choices = ("s11_clone", "s11_clone_minimax")
     cfg = managed_batch(batch)
     if cfg is not None:
         directory = cfg["stages"]["s11"]["directory"]
-        if directory not in ("s11_clone_minimax", "s11_clone"):
+        if directory not in choices:
             raise ValueError("不支持的 S11 目录")
         return batch / directory
-    stage = batch / "s11_clone"
-    if batch in {WORK / "japanese" / name / "screening_runs" / version for name,version in (
-            ("JVS","reading"), ("JVS","reading-ovrl34"), ("YODAS3","spk080"), ("3GHWT0KE(清洗后6000h)","voice-selection"),
-            ("3GHWT0KE(清洗后6000h)","increment-20261218"), ("3GHWT0KE(清洗后6000h)","whole-sentence-20261218"))}:
-        stage = batch / "s11_clone_minimax"
-        audit = json.loads((stage / "verification.json").read_text())
-        gate = json.loads((stage / "final_asr_gate.json").read_text())
-        policy, path = resolve_policy("ja", stage)
-        if (policy != dict(language="ja",metric="cer",max_error_rate=.03)
-                or gate["status"] != "complete" or gate["pending"] or gate["max_error_rate"] != .03
-                or gate["metric"] != "cer" or gate["policy_sha256"] != sha256(path)
-                or gate["decisions_sha256"] != sha256(stage / "final_asr_voices.csv")
-                or audit["summary_sha256"] != sha256(stage / "summary.json")
-                or audit["scores_sha256"] != sha256(stage / "clips_results.jsonl")
-                or audit["plan_sha256"] != sha256(stage / "plan.json")
-                or audit["ref_passed_sha256"] != sha256(batch / "reference_duration/passed.jsonl")
-                or audit["complete_voices"] != gate["voices"] or audit["scored"] != 50 * gate["voices"]
-                or audit["decoded_generated_wavs"] != audit["scored"] or audit["silent_generated_wavs"]):
-            raise ValueError(f"{batch} 的 MiniMax 评测或 CER 判定与核验记录不符")
-    if ((batch.is_relative_to(WORK / "spanish") and batch.name == "reference-aligned")
-            or batch == WORK / "spanish/OpenSLR/screening_runs/min-speech-4s"):
-        stage = batch / "s11_clone_minimax"
-        check = json.loads((stage / "verification.json").read_text())
-        gate = json.loads((stage / "final_asr_gate.json").read_text())
-        if (check["summary_sha256"] != sha256(stage / "summary.json")
-                or gate["metric"] != "wer" or gate["max_error_rate"] != 0.0155
-                or gate["status"] != "complete" or check["complete_voices"] != gate["voices"]):
-            raise ValueError("西语入库前必须完整核验 MiniMax 合成结果与逐音色 WER")
-    ja50 = ROOT / "work/japanese/ja_50000h"
-    if batch.is_relative_to(ja50) and (ja50 / "active_screening.json").is_file():
-        settings = json.loads((ja50 / "active_screening.json").read_text())
-        if settings.get("s11_backend") == "minimax" and batch == ja50 / settings["run_directory"]:
-            stage = batch / "s11_clone_minimax"
-    for base in (ROOT / "work/japanese/DuplexChat", ROOT / "work/japanese/Genshin"):
-        if not batch.is_relative_to(base):
-            continue
-        settings = json.loads((base / "active_screening.json").read_text())
-        if (settings.get("reference_run_directory") == "reference-aligned"
-                and settings.get("s11_backend") == "minimax"
-                and batch == base / settings["run_directory"] / "reference-aligned"):
-            stage = batch / "s11_clone_minimax"
-    cv_root = WORK / "japanese/Common-Voice/27.0"
-    if batch.is_relative_to(cv_root):
-        pointer = cv_root / "active_screening.json"
-        if pointer.is_file():
-            settings = json.loads(pointer.read_text(encoding="utf-8"))
-            run_dir = (cv_root / Path(settings["run_directory"])).resolve()
-            sub = settings.get("reference_run_directory")
-            active = run_dir / sub if sub else run_dir
-            if batch == active:
-                backend = settings.get("s11_backend", "qwen")
-                stage = batch / ("s11_clone_minimax" if backend == "minimax" else "s11_clone")
-        policy, _ = resolve_policy("ja", stage)
-        if policy is None or policy["metric"] != "cer":
-            raise ValueError(f"{batch} 的正式交付需要已配置的整音色 CER 门槛")
-    if not stage.exists() and (batch / "s11_clone_minimax" / "summary.json").exists():
-        return batch / "s11_clone_minimax"
-    return stage
+    # Prefer the S12 receipt over dataset names or run dates.
+    receipt = batch / "s12_age_gender/summary.json"
+    summary = json.loads(receipt.read_text(encoding="utf-8")) if receipt.is_file() else {}
+    directory = summary.get("policy", {}).get("s11_directory")
+    if directory is None:
+        candidates = [d for d in choices if (batch / d / "summary.json").is_file()]
+        if len(candidates) > 1:
+            raise ValueError(f"{batch} 存在多份 S11 结果，缺少明确的 S12 引用")
+        directory = candidates[0] if candidates else choices[0]
+    if directory not in choices:
+        raise ValueError("不支持的 S11 目录")
+    return batch / directory
+
+
+def verify_previous_generation(stage):
+    """Check archived MiniMax receipts before applying the shared voice gate."""
+    audit = json.loads((stage / "verification.json").read_text(encoding="utf-8"))
+    gate = json.loads((stage / "final_asr_gate.json").read_text(encoding="utf-8"))
+    language = LANG_CODE[stage.relative_to(WORK).parts[0]]
+    policy, path = resolve_policy(language, stage)
+    refs = [p for p in (stage.parent / "reference_duration/passed.jsonl",
+                        stage.parent / "s10_reference_duration/passed.jsonl") if p.is_file()]
+    # The shared policy can change for other languages. Check the actual rule
+    # for this language, and also bind a batch-specific override by digest.
+    if (not policy or len(refs) != 1 or gate["language"] != language
+            or gate["status"] != "complete" or gate["pending"]
+            or any(policy[k] != gate[k] for k in ("metric", "max_error_rate"))
+            or (path.parent == stage.parent and gate["policy_sha256"] != sha256(path))
+            or gate["decisions_sha256"] != sha256(stage / "final_asr_voices.csv")
+            or audit["summary_sha256"] != sha256(stage / "summary.json")
+            or audit["scores_sha256"] != sha256(stage / "clips_results.jsonl")
+            or audit["plan_sha256"] != sha256(stage / "plan.json")
+            or audit["ref_passed_sha256"] != sha256(refs[0])
+            or audit["complete_voices"] != gate["voices"] or audit["scored"] != 50 * gate["voices"]
+            or audit["decoded_generated_wavs"] != audit["scored"] or audit["silent_generated_wavs"]):
+        raise ValueError(f"{stage} 的合成、参考音频或整音色判定与核验记录不符")
 
 
 def load_batch(batch):
     evaluation = evaluation_dir(batch)
+    if managed_batch(batch) is None and evaluation.name == "s11_clone_minimax":
+        verify_previous_generation(evaluation)
     selected = by_voice(final_references(batch, s11_directory=evaluation.name))
     path = next(batch.glob("*reference_duration/passed.jsonl"))
     all_refs = by_voice(read_jsonl(path))
@@ -523,16 +496,9 @@ def export_locked(groups, batches, output, verify_only):
                     identity = by_source.get(source_id)
                     # A verified gain-only rebuild retains its historical public ID, number and nickname.
                     historical = names.by_source.get((prefix, source_id))
-                    rebuilt = (batch.name == "reference-aligned" and key[0] == "spanish"
+                    rebuilt = (batch.name == "reference-aligned"
                                and historical is not None and ref.get("unaligned_sha256") in names.digests[historical["voice_id"]]
                                and ref.get("reference_loudness", {}).get("method") == "ebu-r128-segment-mean-v1")
-                    # The JVS rerun regroups complete sentences under the same official speaker ID.
-                    if key == ("japanese", "JVS") and batch.name == "reading-ovrl34" and historical:
-                        prior = batch.parent / "reading" / "s12_age_gender" / MAPPING
-                        rebuilt = (source_id == "jvs_ja_" + ref["speaker_id"]
-                                   and ref.get("reference_loudness", {}).get("method") == "ebu-r128-segment-mean-v1"
-                                   and any(r["source_voice_id"] == source_id and r["voice_id"] == historical["voice_id"]
-                                           for r in read_csv(prior, MAP_FIELDS)))
                     if rebuilt and not verify_only and identity is None:
                         identity = historical
                     if identity is None:

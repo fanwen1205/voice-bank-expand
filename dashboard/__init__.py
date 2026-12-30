@@ -1,1 +1,1 @@
-"""音色筛选进度与规则展示。"""
+"""Read-only progress dashboard for local screening batches."""

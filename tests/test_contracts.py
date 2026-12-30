@@ -14,7 +14,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from pipeline.src import preflight, runner
-from pipeline.src.shared import common, manifest
+from pipeline.src.shared import common, manifest, voice_ids
 from pipeline.src.shared.checkpoints import checkpoint
 from pipeline.src.shared.eligibility import eligible, skip_stage
 from pipeline.src.shared.locking import directory_lock
@@ -408,22 +408,73 @@ class Contracts(unittest.TestCase):
                     preflight.validate_route(cfg, ["s7"], "0")
                 cfg["stages"]["s7"]["mode"] = "passthrough"
                 preflight.validate_route(cfg, ["s7"], "0")
-        specs = {
-            "en_libritts": 0.404345,
-            "ja_jvs": 0.731160,
-            "ja_common_voice": 0.731160,
-            "es_openslr": 0.523947,
-            "es_yodas3": 0.70,
-        }
-        for key, threshold in specs.items():
-            cfg = runner.resolve_config(None, runner.DEFAULT_CONFIG.parent / f"datasets/{key}.yaml")
-            self.assertAlmostEqual(cfg["stages"]["s10"]["threshold"], threshold, places=6)
-            if key == "ja_jvs":
-                plan = runner.build_stage_plan(cfg, self.root, "0")
-                args = plan["s11_prepare"]["cmd"]
-                self.assertEqual(args[args.index("--target-seconds") + 1], "65.0")
-                self.assertEqual(args[args.index("--max-seconds") + 1].lower(), "none")
-                self.assertEqual(plan["s7"]["action"], "skip")
+        for name, mode in (("new_dataset", "reference"), ("unlabelled", "dual_asr")):
+            cfg = runner.resolve_config(None, runner.ROOT / f"pipeline/examples/{name}.yaml")
+            self.assertEqual(cfg["stages"]["s6"]["mode"], mode)
+            self.assertEqual(cfg["stages"]["s7"]["mode"], "strict")
+        cfg = runner.resolve_config("ja", None)
+        cfg["stages"]["ref"].update(target_seconds=65.0, max_seconds=None)
+        cfg["stages"]["s7"]["mode"] = "passthrough"
+        plan = runner.build_stage_plan(cfg, self.root, "0")
+        args = plan["s11_prepare"]["cmd"]
+        self.assertEqual(args[args.index("--target-seconds") + 1], "65.0")
+        self.assertEqual(args[args.index("--max-seconds") + 1].lower(), "none")
+        self.assertEqual(plan["s7"]["action"], "skip")
+
+    def test_local_export_settings(self):
+        path = self.root / "export.local.json"
+        _, catalogs = voice_ids.export_settings(path)
+        self.assertFalse(catalogs)
+        common.store_json(path, dict(dataset_abbreviations={"Demo": "demo"},
+                                     prior_catalogs=["local/existing.csv"]))
+        names, catalogs = voice_ids.export_settings(path)
+        self.assertEqual(names["Demo"], "demo")
+        self.assertEqual(catalogs, ((self.root / "local/existing.csv").resolve(),))
+        for aliases in ({"One": "bad path"}, {"One": "a", "Two": "a"}):
+            common.store_json(path, dict(dataset_abbreviations=aliases))
+            with self.assertRaises(ValueError):
+                voice_ids.export_settings(path)
+
+    def test_historical_s11_selection_is_bound_to_receipts(self):
+        for name in ("s11_clone", "s11_clone_minimax"):
+            common.store_json(self.root / name / "summary.json", {})
+        with self.assertRaises(ValueError):
+            export.evaluation_dir(self.root)
+        path = self.root / "s12_age_gender/summary.json"
+        common.store_json(path, {"policy": {"s11_directory": "s11_clone_minimax"}})
+        self.assertEqual(export.evaluation_dir(self.root), self.root / "s11_clone_minimax")
+        common.store_json(path, {"policy": {"s11_directory": "../other"}})
+        with self.assertRaises(ValueError):
+            export.evaluation_dir(self.root)
+
+    def test_prior_export_verifies_audio_ledgers_and_policy(self):
+        batch = self.root / "english/Demo/pilot"
+        stage = batch / "s11_clone_minimax"
+        stage.mkdir(parents=True)
+        audit = dict(scored=50, decoded_generated_wavs=50, silent_generated_wavs=0, complete_voices=1)
+        for name, path in (("summary", stage / "summary.json"), ("scores", stage / "clips_results.jsonl"),
+                           ("plan", stage / "plan.json"), ("ref_passed", batch / "reference_duration/passed.jsonl")):
+            path.parent.mkdir(exist_ok=True)
+            path.write_text("{}\n")
+            audit[name + "_sha256"] = common.sha256(path)
+        common.store_json(stage / "verification.json", audit)
+        decisions = stage / "final_asr_voices.csv"
+        decisions.write_text("decision\npassed\n")
+        override = batch / gate.BATCH_POLICY
+        policy = dict(language="en", metric="wer", max_error_rate=0.01)
+        common.store_json(override, policy)
+        common.store_json(stage / "final_asr_gate.json", dict(
+            **policy, decisions_sha256=common.sha256(decisions), policy_sha256=common.sha256(override),
+            status="complete", pending=0, voices=1))
+        with patch.object(export, "WORK", self.root):
+            export.verify_previous_generation(stage)
+            common.store_json(override, dict(policy, max_error_rate=0.03))
+            with self.assertRaises(ValueError):
+                export.verify_previous_generation(stage)
+            common.store_json(override, policy)
+            (stage / "clips_results.jsonl").write_text("")
+            with self.assertRaises(ValueError):
+                export.verify_previous_generation(stage)
 
     def test_es_preflight_probes_voice_only_when_enabled(self):
         import sys

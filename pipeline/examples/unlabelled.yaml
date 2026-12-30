@@ -1,0 +1,13 @@
+# 原文和跨文件说话人编号都不可靠时，先用小批录音验证双识别和声纹分组。
+dataset: MyRecordings
+language: en
+stages:
+  s6:
+    mode: dual_asr
+  s7:
+    mode: strict
+  s10:
+    group_by: auto
+    threshold: 0.70
+    cluster_threshold: 0.80
+    max_pairs: 1000000

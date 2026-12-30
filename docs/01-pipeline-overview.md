@@ -1,6 +1,6 @@
 # 01 · 多语种音色筛选 Pipeline 规范（S0–S12 + REF）
 
-本规范定义各语种音色筛选的**共同流程与统一标准**。默认值见[通用配置](../pipeline/configs/default.yaml)，按数据集覆盖的参数见[配置目录](../pipeline/configs/datasets)。
+本规范定义各语种音色筛选的共同流程和默认标准。默认值见[通用配置](../pipeline/configs/default.yaml)，语言和数据集覆盖方式见[接入指南](04-new-dataset.md#选择原文与身份策略)。
 
 ![多语种音色筛选主流程](assets/pipeline-flow.svg)
 

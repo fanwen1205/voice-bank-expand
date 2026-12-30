@@ -99,7 +99,7 @@ def export_audio(rec, output, start=None, end=None, *, env=None):
         else:
             raise ValueError('Parquet行号越界')
     subfile = data is None and str(rec['audio_path']).startswith('subfile,')
-    native_interval = start is not None and end is not None and rec.get('dataset')=='YODAS3' and subfile
+    native_interval = start is not None and end is not None and subfile and bool(rec.get('sample_rate'))
     cmd = ['ffmpeg', '-nostdin', '-v', 'error', '-xerror', '-y', '-threads', '1']
     if subfile:
         cmd += ['-protocol_whitelist','file,subfile']

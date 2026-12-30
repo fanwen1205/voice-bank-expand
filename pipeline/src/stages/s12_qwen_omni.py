@@ -49,13 +49,7 @@ def annotation(ref, raw, run_id):
 
 def catalog_row(row, index):
     p = row["profile"]
-    prefix = {"duplexchat": "DC", "genshin": "GS", "ja50000h": "J5", "jvs": "JV",
-              "castbox": "CB", "yodas3": "YD"}.get(row["voice_id"].split("_ja_", 1)[0], "CV")
-    if row["voice_id"].startswith(("yodas3_es_", "cml_es_")):
-        prefix = "YD" if row["voice_id"].startswith("yodas3_es_") else "CM"
-    if row["voice_id"].startswith("slr_es_"):
-        prefix = "SL"
-    return [f"{prefix}{index:02}", row["voice_id"], p["gender"], p["age_years"], p["age_band"],
+    return [f"REF-{index:04d}", row["voice_id"], p["gender"], p["age_years"], p["age_band"],
             p["pitch"], "、".join(p["timbre"]), p["speed"], p["emotion"], p["environment"]]
 
 

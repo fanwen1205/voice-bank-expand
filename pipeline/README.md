@@ -9,7 +9,8 @@
 | [examples](examples) | CSV、YAML 模板和纯音样例生成器 |
 | [configs/default.yaml](configs/default.yaml) | 通用标准及 8 个语种的差异 |
 | [configs/local.yaml.example](configs/local.yaml.example) | 本机解释器和模型目录模板 |
-| [configs/datasets](configs/datasets) | 按数据集覆盖默认参数，新语料需单独校准 |
+| [有原文](examples/new_dataset.yaml) · [无可靠原文](examples/unlabelled.yaml) | 自定义数据集配置示例，复制到本地后校准 |
+| [configs/export.example.json](configs/export.example.json) | 本地数据集简称与可选的已有音色清单 |
 | [src/runner.py](src/runner.py) | 生成命令、预检并顺序执行 |
 | [src/preflight.py](src/preflight.py) · [src/batch.py](src/batch.py) | 输入及环境验证、批次配置与状态 |
 | [src/shared](src/shared) | 路径、读写、清单字段、并发锁、断点与音色编号 |

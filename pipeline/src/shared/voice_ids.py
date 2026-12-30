@@ -6,9 +6,30 @@ from pathlib import Path
 
 from pipeline.src.shared.common import LANG_CODE
 
-DATASETS = json.loads((Path(__file__).resolve().parents[2] / "resources/dataset-abbreviations.json").read_text(encoding="utf-8"))
-if len(set(DATASETS.values())) != len(DATASETS) or any(not re.fullmatch("[a-z0-9]+", code) for code in DATASETS.values()):
-    raise ValueError("数据集简称必须唯一且仅由小写字母或数字组成")
+RESOURCES = Path(__file__).resolve().parents[2] / "resources"
+LOCAL_EXPORT = RESOURCES.parent / "configs/export.local.json"
+
+
+def export_settings(path):
+    """Optional per-installation aliases and read-only catalogs."""
+    settings = json.loads(path.read_text(encoding="utf-8-sig")) if path.is_file() else {}
+    if not isinstance(settings, dict) or settings.keys() - {"dataset_abbreviations", "prior_catalogs"}:
+        raise ValueError(f"{path} 的导出配置字段无效")
+    aliases = settings.get("dataset_abbreviations", {})
+    catalogs = settings.get("prior_catalogs", [])
+    if not isinstance(aliases, dict) or not all(k.strip() for k in aliases):
+        raise ValueError("dataset_abbreviations 必须是数据集名和简称的映射")
+    if not isinstance(catalogs, list) or not all(isinstance(p, str) and p.strip() for p in catalogs):
+        raise ValueError("prior_catalogs 必须是已有音色清单的路径列表")
+    codes = json.loads((RESOURCES / "dataset-abbreviations.json").read_text(encoding="utf-8"))
+    codes.update(aliases)
+    if (not all(isinstance(code, str) and re.fullmatch("[a-z0-9]+", code) for code in codes.values())
+            or len(set(codes.values())) != len(codes)):
+        raise ValueError("数据集简称必须唯一且仅由小写字母或数字组成")
+    return codes, tuple((path.parent / p).resolve() for p in catalogs)
+
+
+DATASETS, PRIOR_CATALOGS = export_settings(LOCAL_EXPORT)
 PUBLIC_ID = re.compile(r"vb_([a-z]{2})_([a-z0-9]+)_([0-9]{4})")
 PREVIOUS_ID = re.compile(r"vb_([a-z]{2})_([a-z0-9]+)_([0-9]{4}|[0-9]{6})")
 
